@@ -378,9 +378,6 @@ const PERM = { none:'بدون', hour:'إذن ساعات', day:'يوم كامل' 
 const DEFAULT_TOL = 15;
 const PBKDF2_ITER = 100000;
 
-// ═══════════════════════════════════════════════════════════
-// HR — حركات الموظف (سلف / جزاءات / أجازات طويلة)
-// ═══════════════════════════════════════════════════════════
 const HR_TYPES = {
   advance: { label:'سلفة', icon:'💰', color:'advance', hasAmount:true },
   penalty: { label:'جزاء', icon:'⚖️', color:'penalty', hasAmount:true },
@@ -513,9 +510,7 @@ async function fsRestore(n, items){
   }
 }
 
-// ═══════════════════════════════════════════════════════════
-// HR — دوال مساعدة (على مستوى الموظف)
-// ═══════════════════════════════════════════════════════════
+// HR helpers
 function getEmpHrForPeriod(empId, from, to){
   return DB.hr.filter(h => {
     if(h.empId !== empId) return false;
@@ -556,7 +551,6 @@ function getEmpLeaveForDay(empId, dateKey){
   });
 }
 
-// ═══════════════════════════════════════════════════════════
 async function loadAll(){
   showLoader(true);
   try {
@@ -823,9 +817,6 @@ function renderDashboard(){
 }
 function viewBranchToday(bId){ UI.dailyBranch = bId; navigateTo('daily'); }
 
-// ═══════════════════════════════════════════════════════════
-// التسجيل اليومي
-// ═══════════════════════════════════════════════════════════
 function renderDaily(){
   const isAdmin = currentUser.role === 'admin';
   const date = UI.dailyDate || today();
@@ -913,7 +904,6 @@ function renderDaily(){
     const timeOut = rec.timeOut || '';
     const isSaved = !!dailyMap[e.id];
     const statusClass = status !== 'present' ? ` status-${status}` : '';
-    // أجازة طويلة مسجلة للموظف ده
     const empLeave = getEmpLeaveForDay(e.id, date);
 
     return `<div class="emp-card${isSaved ? ' saved' : ''}${statusClass}" data-empid="${e.id}" data-branch="${bId}" data-date="${date}">
@@ -1293,11 +1283,9 @@ function arTime(hm){
 }
 function fmtMinsAr(m){ return arNum(fmtMins(m)); }
 
-const NON_PRESENT = ['غياب','أجازة','مهمة','بصمة ناقصة','أجازة رسمية'];
+const NON_PRESENT = ['غياب','أجازة','مهمة','بصمة ناقصة','أجازة رسمية','راحة'];
 
-// ═══════════════════════════════════════════════════════════
-// صفحة HR — السلف والجزاءات (على الموظف)
-// ═══════════════════════════════════════════════════════════
+// HR
 function renderHr(){
   const isAdmin = currentUser.role === 'admin';
   const bId = isAdmin ? (UI.hrBranch || '') : currentUser.branchId;
@@ -1328,7 +1316,6 @@ function renderHr(){
 
   const branchEmps = DB.employees.filter(e => e.branchId === bId).sort((a,b) => a.name.localeCompare(b.name,'ar'));
 
-  // فلترة القائمة
   let allList = DB.hr.filter(h => {
     if(!branchEmps.some(e => e.id === h.empId)) return false;
     if(from && h.date < from) return false;
@@ -1339,7 +1326,6 @@ function renderHr(){
   if(filterType !== 'all') allList = allList.filter(h => h.type === filterType);
   if(filterEmp) allList = allList.filter(h => h.empId === filterEmp);
 
-  // إجمالي عام
   let totalAdv = 0, totalPen = 0, countAdv = 0, countPen = 0, totalLeaveDays = 0, countLeave = 0;
   allList.forEach(h => {
     if(h.type === 'advance'){ totalAdv += num(h.amount); countAdv++; }
@@ -1352,7 +1338,6 @@ function renderHr(){
     }
   });
 
-  // ملخص لكل موظف
   const empSummaryMap = {};
   branchEmps.forEach(e => {
     const sum = getEmpHrSummary(e.id, from, to);
@@ -1362,7 +1347,6 @@ function renderHr(){
   });
   const empSummaryList = Object.values(empSummaryMap);
 
-  // قائمة الحركات
   const itemsHtml = allList.length ? allList.map(h => {
     const info = HR_TYPES[h.type] || HR_TYPES.advance;
     const emp = DB.employees.find(e => e.id === h.empId);
@@ -1396,7 +1380,6 @@ function renderHr(){
   }).join('') : `<div class="empty"><div class="empty-icon">💼</div><div class="empty-title">لا توجد حركات</div>
     <button class="btn btn-primary mt-3" onclick="openHrModal()">➕ إضافة حركة</button></div>`;
 
-  // ملخص الموظفين
   const empSummaryHtml = empSummaryList.length ? `
     <div class="card">
       <div class="card-header">
@@ -1658,9 +1641,7 @@ async function deleteHrTransaction(id){
   finally { showLoader(false); }
 }
 
-// ═══════════════════════════════════════════════════════════
 // WhatsApp
-// ═══════════════════════════════════════════════════════════
 function buildDailyWhatsAppText(bId, date){
   const branch = getBranch(bId);
   const emps = DB.employees
@@ -1770,7 +1751,6 @@ function buildEmployeeWhatsAppText(){
   if(grand.mission)    txt += `🎯 مهمة: ${arNum(grand.mission)}\n`;
   if(grand.incomplete) txt += `⚠️ بصمة ناقصة: ${arNum(grand.incomplete)}\n`;
 
-  // HR summary للموظف
   const hrSum = getEmpHrSummary(emp.id, from, to);
   if(hrSum.advanceCount || hrSum.penaltyCount || hrSum.leaveCount){
     txt += `━━━━━━━━━━━━━━━━━━\n`;
@@ -1951,10 +1931,7 @@ function shareCompareWhatsApp(){
   openWhatsAppShare(text, `مقارنة ${branchName(lastComparison.branchId)}`);
 }
 
-// ═══════════════════════════════════════════════════════════
-  // ═══════════════════════════════════════════════════════════
-// الإعدادات
-// ═══════════════════════════════════════════════════════════
+// Settings
 function renderSettings(){
   const isAdmin = currentUser.role === 'admin';
   const tab = UI.settingsTab || 'branches';
@@ -3121,9 +3098,7 @@ async function importEmployees(ev){
   reader.readAsArrayBuffer(file);
 }
 
-// ═══════════════════════════════════════════════════════════
-// رفع البصمة
-// ═══════════════════════════════════════════════════════════
+// Uploads
 function renderUploads(){
   const branchOpts = DB.branches.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('');
   const bFilter = UI.upBranchFilter || '';
@@ -3254,9 +3229,7 @@ async function handleUpload(ev){
   reader.readAsArrayBuffer(file);
 }
 
-// ═══════════════════════════════════════════════════════════
-// حساب اليوم / detect shift
-// ═══════════════════════════════════════════════════════════
+// detectShift & calcDay & calcEmp (معدلة)
 function detectShift(empId, excludeDate){
   const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - 45);
   const cutoffKey = localKey(cutoff);
@@ -3299,12 +3272,12 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
     return mkDay(dateKey, 'أجازة رسمية', 0, 0, 0, 0, 0,
       { start:'—', end:'—', hours:0, graceMins:0, offDays:[], name:'إجازة' }, '—', '—');
   }
-  // أجازة طويلة مسجلة للموظف
   const empLeave = getEmpLeaveForDay(emp.id, dateKey);
   if(empLeave){
     return mkDay(dateKey, 'أجازة: ' + (empLeave.reason || 'أجازة طويلة'), 0, 0, 0, 0, 0,
       { start:'—', end:'—', hours:0, graceMins:0, offDays:[], name:'أجازة' }, '—', '—');
   }
+
   let sh = null;
   if(dailyRec?.shiftId) sh = getShift(dailyRec.shiftId);
   if(!sh && emp.shiftId) sh = getShift(emp.shiftId);
@@ -3312,6 +3285,12 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   if(!sh && getBranch(bId)?.defaultShiftId) sh = getShift(getBranch(bId).defaultShiftId);
   if(!sh) sh = detectShift(emp.id, dateKey);
   if(!sh) sh = { start:'09:00', end:'17:00', hours:8, graceMins:15, offDays:[5], name:'افتراضي' };
+
+  const dow = new Date(dateKey + 'T00:00:00').getDay();
+  if(sh.offDays && sh.offDays.includes(dow)){
+    return mkDay(dateKey, 'راحة', 0, 0, 0, 0, 0, sh, '—', '—');
+  }
+
   const status = dailyRec?.status || 'present';
   const permType = dailyRec?.permType || 'none';
   const permHours = num(dailyRec?.permHours);
@@ -3329,6 +3308,11 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
     if(!timeOut && cout) timeOut = fmtHM(cout.timeMs);
   }
   if(!timeIn || !timeOut) return mkDay(dateKey, 'بصمة ناقصة', 0, 0, 0, 0, 0, sh, timeIn, timeOut);
+
+  if(permType === 'day'){
+    return mkDay(dateKey, 'منتظم', 0, 0, 0, 0, Math.round(sh.hours * 60), sh, timeIn, timeOut);
+  }
+
   const dtIn = dtAt(dateKey, timeIn);
   let dtOut = dtAt(dateKey, timeOut);
   if(dtOut.getTime() < dtIn.getTime()) dtOut = new Date(dtOut.getTime() + 86400000);
@@ -3336,7 +3320,6 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   const shiftMins = Math.round(sh.hours * 60);
   let excusedMins = 0;
   if(permType === 'hour') excusedMins = Math.round(permHours * 60);
-  else if(permType === 'day') excusedMins = shiftMins;
   const shiftStartMs = dtAt(dateKey, sh.start).getTime();
   let diff = Math.round((dtIn.getTime() - shiftStartMs) / 60000);
   if(diff < -720) diff += 1440;
@@ -3372,9 +3355,21 @@ function calcEmp(emp, from, to, branchId){
     (pByDay[p.dateKey] = pByDay[p.dateKey] || []).push(p);
   });
   Object.keys(pByDay).forEach(k => { if(!days[k]) days[k] = null; });
+
+  getEmpHrForPeriod(emp.id, from, to).filter(h => h.type === 'leave').forEach(h => {
+    const end = h.endDate || h.date;
+    let cur = new Date(h.date + 'T00:00:00');
+    const last = new Date(end + 'T00:00:00');
+    while(cur <= last){
+      const k = localKey(cur);
+      if(!days[k]) days[k] = null;
+      cur.setDate(cur.getDate() + 1);
+    }
+  });
+
   const allDates = Object.keys(days).sort();
   const results = allDates.map(dk => calcDay(emp, dk, days[dk], pByDay[dk] || [], branchId));
-  const t = { days: results.length, workMins:0, requiredMins:0, overtime:0, lateness:0, excused:0, present:0, absent:0, leave:0, mission:0, incomplete:0, holiday:0 };
+  const t = { days: results.length, workMins:0, requiredMins:0, overtime:0, lateness:0, excused:0, present:0, absent:0, leave:0, mission:0, incomplete:0, holiday:0, rest:0 };
   results.forEach(d => {
     t.workMins += d.workMins;
     t.requiredMins += d.requiredMins;
@@ -3385,15 +3380,14 @@ function calcEmp(emp, from, to, branchId){
     else if(d.status === 'أجازة') t.leave++;
     else if(d.status === 'مهمة') t.mission++;
     else if(d.status === 'بصمة ناقصة') t.incomplete++;
+    else if(d.status === 'راحة') t.rest++;
     else if(d.status === 'أجازة رسمية' || d.status.startsWith('أجازة:')) t.holiday++;
     else t.present++;
   });
   return { emp, days: results, totals: t };
 }
 
-// ═══════════════════════════════════════════════════════════
-// التقارير
-// ═══════════════════════════════════════════════════════════
+// Reports
 function renderReports(){
   const bId = UI.repBranch || (DB.branches[0]?.id || '');
   const view = UI.repView || 'detailed';
@@ -3580,9 +3574,7 @@ function exportReport(){
   XLSX.writeFile(wb, `تقرير_${branchName(lastReport.branchId)}_${today()}.xlsx`);
 }
 
-// ═══════════════════════════════════════════════════════════
-// سجل الموظف
-// ═══════════════════════════════════════════════════════════
+// Employee History
 function renderEmployeeHistory(){
   const filterBranchId = UI.empBranchFilter || '';
   const empId = UI.empReportId || '';
@@ -3701,7 +3693,6 @@ function renderEmployeeHistory(){
     </div>
   </div>` : '';
 
-  // HR للموظف
   const from = UI.empRepFrom || '';
   const to = UI.empRepTo || '';
   const hrSum = getEmpHrSummary(emp.id, from, to);
@@ -3762,7 +3753,6 @@ function renderEmployeeHistory(){
     if(to && p.dateKey > to) return;
     if(!dayBranchMap[p.dateKey]) dayBranchMap[p.dateKey] = p.branchId;
   });
-  // إضافة أيام الأجازات الطويلة
   getEmpHrForPeriod(emp.id, from, to).filter(h => h.type === 'leave').forEach(h => {
     const end = h.endDate || h.date;
     let cur = new Date(h.date + 'T00:00:00');
@@ -3785,7 +3775,7 @@ function renderEmployeeHistory(){
       const punches = DB.punches.filter(p => p.empId === emp.id && p.dateKey === dk && p.branchId === bId);
       return calcDay(emp, dk, rec, punches, bId);
     });
-    const t = { days: days.length, workMins:0, overtime:0, lateness:0, present:0, absent:0, leave:0, mission:0, incomplete:0, holiday:0 };
+    const t = { days: days.length, workMins:0, overtime:0, lateness:0, present:0, absent:0, leave:0, mission:0, incomplete:0, holiday:0, rest:0 };
     days.forEach(d => {
       t.workMins += d.workMins;
       t.overtime += d.overtime;
@@ -3794,13 +3784,14 @@ function renderEmployeeHistory(){
       else if(d.status === 'أجازة') t.leave++;
       else if(d.status === 'مهمة') t.mission++;
       else if(d.status === 'بصمة ناقصة') t.incomplete++;
+      else if(d.status === 'راحة') t.rest++;
       else if(d.status === 'أجازة رسمية' || d.status.startsWith('أجازة:')) t.holiday++;
       else t.present++;
     });
     return { branchId: bId, branchName: branchName(bId), firstDate: dates[0], lastDate: dates[dates.length-1], days, totals: t };
   }).sort((a,b) => a.firstDate.localeCompare(b.firstDate));
 
-  const grand = { days:0, workMins:0, overtime:0, lateness:0, present:0, absent:0, leave:0, mission:0, incomplete:0, holiday:0 };
+  const grand = { days:0, workMins:0, overtime:0, lateness:0, present:0, absent:0, leave:0, mission:0, incomplete:0, holiday:0, rest:0 };
   branchStats.forEach(b => {
     grand.days += b.totals.days;
     grand.workMins += b.totals.workMins;
@@ -3812,6 +3803,7 @@ function renderEmployeeHistory(){
     grand.mission += b.totals.mission;
     grand.incomplete += b.totals.incomplete;
     grand.holiday += b.totals.holiday;
+    grand.rest += b.totals.rest;
   });
   const overColor = grand.overtime >= 0 ? 'var(--primary)' : 'var(--danger)';
 
@@ -3861,12 +3853,12 @@ function renderEmployeeHistory(){
               }
               const shiftTxt = d.shift ? `${d.shift.start} - ${d.shift.end}` : '—';
               const exc = d.excusedMins > 0 ? `<span class="badge b-blue">${fmtMins(d.excusedMins)}</span>` : '—';
-              const ovTxt = ['بصمة ناقصة','غياب','أجازة','مهمة'].includes(d.status) ? '—'
+              const ovTxt = ['بصمة ناقصة','غياب','أجازة','مهمة','راحة'].includes(d.status) ? '—'
                 : d.overtime > 0 ? `<b style="color:var(--primary)">+${fmtMins(d.overtime)}</b>`
                 : d.overtime < 0 ? `<b style="color:var(--danger)">${fmtMins(d.overtime)}</b>` : '0';
               const workTxt = d.status === 'غياب' ? '—' : fmtMins(d.workMins);
               const lateTxt = d.lateness > 0 ? `<b style="color:var(--danger)">${fmtMins(d.lateness)}</b>` : '0';
-              const cls = d.status === 'منتظم' ? 'b-green' : d.status === 'تأخير' ? 'b-red' : d.status === 'غياب' ? 'b-gray' : d.status === 'أجازة' ? 'b-blue' : d.status === 'مهمة' ? 'b-purple' : 'b-orange';
+              const cls = d.status === 'منتظم' ? 'b-green' : d.status === 'تأخير' ? 'b-red' : d.status === 'غياب' ? 'b-gray' : d.status === 'أجازة' ? 'b-blue' : d.status === 'مهمة' ? 'b-purple' : d.status === 'راحة' ? 'b-gray' : 'b-orange';
               return `<tr>
                 <td>${d.dateKey}<br><span class="muted" style="font-size:11px">${dayName(d.dateKey)}</span></td>
                 <td><span class="badge b-gray" style="font-size:10px">${shiftTxt}</span></td>
@@ -3914,9 +3906,7 @@ function selectEmpBranch(v){ UI.empBranchFilter = v; UI.empReportId = ''; lastEm
 function selectEmployee(id){ UI.empReportId = id; lastEmpReport = null; renderPage(); }
 function clearEmpSelection(){ UI.empReportId = ''; lastEmpReport = null; renderPage(); }
 
-// ═══════════════════════════════════════════════════════════
-// المقارنة (مع HR لكل موظف)
-// ═══════════════════════════════════════════════════════════
+// Comparison
 function timeToMins(t){
   if(!t || t === '—') return null;
   const [h,m] = String(t).split(':').map(Number);
@@ -3945,7 +3935,137 @@ function calcPunchMins(pIn, pOut){
   return workMins;
 }
 
-compareDayFull
+function compareDayFull(emp, dateKey, dailyRec, punches){
+  const TOL = getTol();
+  const r = {
+    empId: emp.id, empName: emp.name, empCode: emp.code,
+    dateKey, day: dayName(dateKey),
+    branchIn: '', branchOut: '', branchStatus: 'present',
+    branchPermType: 'none', branchPermHours: 0,
+    branchRawMins: null, branchNetMins: null,
+    punchIn: '', punchOut: '', hasPunch: false,
+    punchMins: null,
+    inDiff: null, outDiff: null, netDiff: null,
+    permInfo: '', branchNotes: '',
+    isHoliday: false,
+    isLeave: false,
+    leaveLabel: '',
+    issues: [], level: 'match'
+  };
+
+  if(isHoliday(dateKey)){
+    r.isHoliday = true;
+    r.level = 'match';
+    r.issues.push(`🎉 ${getHoliday(dateKey).name}`);
+    return r;
+  }
+
+  const empLeave = getEmpLeaveForDay(emp.id, dateKey);
+  if(empLeave){
+    r.isLeave = true;
+    r.leaveLabel = empLeave.reason || 'أجازة طويلة';
+    r.level = 'match';
+    r.issues.push(`🏖️ ${r.leaveLabel}`);
+    return r;
+  }
+
+  if(dailyRec){
+    r.branchIn = dailyRec.timeIn || '';
+    r.branchOut = dailyRec.timeOut || '';
+    r.branchStatus = dailyRec.status || 'present';
+    r.branchPermType = dailyRec.permType || 'none';
+    r.branchPermHours = num(dailyRec.permHours);
+    r.branchNotes = dailyRec.notes || '';
+
+    if(r.branchPermType === 'hour' && r.branchPermHours > 0){
+      r.permInfo = `إذن ${r.branchPermHours} ساعة`;
+    } else if(r.branchPermType === 'day'){
+      r.permInfo = 'إذن يوم كامل';
+    }
+
+    if(r.branchIn && r.branchOut){
+      r.branchRawMins = calcPunchMins(r.branchIn, r.branchOut);
+      r.branchNetMins = calcBranchNetMins(dailyRec);
+    }
+  }
+
+  if(punches && punches.length){
+    const sorted = punches.slice().sort((a,b) => a.timeMs - b.timeMs);
+    const cin = sorted.find(p => /in/i.test(p.status||'')) || sorted[0];
+    const couts = sorted.filter(p => /out/i.test(p.status||''));
+    const cout = couts.length ? couts[couts.length-1] : null;
+    if(cin) r.punchIn = fmtHM(cin.timeMs);
+    if(cout) r.punchOut = fmtHM(cout.timeMs);
+    r.hasPunch = !!(cin || cout);
+    if(r.punchIn && r.punchOut) r.punchMins = calcPunchMins(r.punchIn, r.punchOut);
+  }
+
+  if(!dailyRec && r.hasPunch){
+    r.level = 'pending';
+    r.issues.push('⏳ معلّق: البصمة مسجلة ولكن الفرع لم يسجل اليوم في النظام');
+    return r;
+  }
+  if(!dailyRec && !r.hasPunch){
+    r.level = 'missing';
+    r.issues.push('مفيش بيانات (لا بصمة ولا تسجيل فرع)');
+    return r;
+  }
+
+  const bStatus = r.branchStatus;
+  if(bStatus === 'absent' || bStatus === 'leave' || bStatus === 'mission'){
+    if(r.hasPunch){
+      r.level = 'error';
+      r.issues.push(`الفرع قال «${STATUS[bStatus] || bStatus}» لكن فيه بصمة`);
+    } else {
+      r.level = 'match';
+    }
+    return r;
+  }
+  if(!r.hasPunch){
+    r.level = 'error';
+    r.issues.push('الفرع قال «حاضر» لكن مفيش بصمة');
+    return r;
+  }
+
+  const inDiffRaw = (timeToMins(r.branchIn) !== null && timeToMins(r.punchIn) !== null)
+    ? timeToMins(r.branchIn) - timeToMins(r.punchIn) : null;
+  const outDiffRaw = (timeToMins(r.branchOut) !== null && timeToMins(r.punchOut) !== null)
+    ? timeToMins(r.branchOut) - timeToMins(r.punchOut) : null;
+  r.inDiff = inDiffRaw;
+  r.outDiff = outDiffRaw;
+
+  if(inDiffRaw === null){
+    r.level = 'warn';
+    r.issues.push('دخول ناقص');
+  } else if(Math.abs(inDiffRaw) > TOL){
+    r.level = 'warn';
+    r.issues.push(`فرق دخول ${Math.abs(inDiffRaw)} دقيقة`);
+  }
+  if(outDiffRaw === null){
+    if(r.level !== 'error') r.level = 'warn';
+    r.issues.push('خروج ناقص');
+  } else if(Math.abs(outDiffRaw) > TOL){
+    if(r.level !== 'error') r.level = 'warn';
+    r.issues.push(`فرق خروج ${Math.abs(outDiffRaw)} دقيقة`);
+  }
+
+  if(r.branchPermType === 'day'){
+    r.level = 'match';
+    r.issues = ['إذن يوم كامل — تم استثناء اليوم من فرق الصافي'];
+  } else {
+    if(r.branchNetMins !== null && r.punchMins !== null){
+      r.netDiff = r.branchNetMins - r.punchMins;
+      const expectedDiff = r.branchPermType === 'hour' ? Math.round(r.branchPermHours * 60) : 0;
+      const actualDiff = Math.abs(Math.abs(r.netDiff) - expectedDiff);
+      if(actualDiff > TOL){
+        if(r.level !== 'error') r.level = 'warn';
+        r.issues.push(`فرق صافي ${Math.abs(r.netDiff)} دقيقة${r.branchPermType === 'hour' ? ` (بعد خصم إذن ${r.branchPermHours} س)` : ''}`);
+      }
+    }
+  }
+
+  return r;
+}
 
 function buildComparisonRows(branchId, from, to){
   const emps = DB.employees.filter(e => e.branchId === branchId && e.active !== false);
@@ -3964,7 +4084,6 @@ function buildComparisonRows(branchId, from, to){
     if(to && p.dateKey > to) return;
     allDates.add(p.dateKey);
   });
-  // إضافة أيام الأجازات الطويلة لكل موظف
   emps.forEach(emp => {
     getEmpHrForPeriod(emp.id, from, to).filter(h => h.type === 'leave').forEach(h => {
       const end = h.endDate || h.date;
@@ -4086,7 +4205,6 @@ function printComparison(empId){
   }
 }
 
-// كارت HR لكل موظف (يظهر جوه كارت الموظف في المقارنة)
 function renderEmpHrChips(empId, from, to){
   const sum = getEmpHrSummary(empId, from, to);
   if(!sum.advanceCount && !sum.penaltyCount && !sum.leaveCount) return '';
@@ -4117,7 +4235,7 @@ function renderCompare(){
   let body = '';
   if(lastComparison && lastComparison.rows.length){
     const { rows, summary } = lastComparison;
-    const branchRecCount = rows.filter(r => r.branchIn || r.branchOut).length;
+    const branchRecCount = rows.filter(r => r.branchIn || r.branchOut || (r.branchStatus && r.branchStatus !== 'present')).length;
     const noBranchData = branchRecCount === 0;
 
     const summaryHtml = `
@@ -4126,7 +4244,11 @@ function renderCompare(){
         <div class="stat"><div class="stat-icon green">✅</div><div class="stat-value">${arNum(summary.match)}</div><div class="stat-label">مطابق</div></div>
         <div class="stat"><div class="stat-icon orange">⚠️</div><div class="stat-value">${arNum(summary.warn)}</div><div class="stat-label">فروقات</div></div>
         <div class="stat"><div class="stat-icon red">❌</div><div class="stat-value">${arNum(summary.error)}</div><div class="stat-label">تناقضات</div></div>
-        <div class="stat"><div class="stat-icon purple">📭</div><div class="stat-value">${arNum(summary.pending || 0)}</div><div class="stat-label">معلّق</div></div>
+        <div class="stat" title="البصمة مسجلة ولكن الفرع لم يسجل التسجيل اليومي في النظام">
+          <div class="stat-icon purple">📭</div>
+          <div class="stat-value">${arNum(summary.pending || 0)}</div>
+          <div class="stat-label">معلّق (فرع لم يسجل)</div>
+        </div>
       </div>`;
 
     const banner = noBranchData ? `
@@ -4175,15 +4297,22 @@ function renderCompare(){
             : r.level === 'error' ? '<span class="badge b-red">❌ تناقض</span>'
             : r.level === 'pending' ? '<span class="badge b-gray">📭 معلّق</span>'
             : '<span class="badge b-gray">—</span>';
+
           let branchCell = '';
           if(r.branchStatus !== 'present' && !r.branchIn){
             branchCell = `<span class="badge b-gray">${STATUS[r.branchStatus] || r.branchStatus}</span>`;
           } else if(r.branchIn || r.branchOut){
             branchCell = `<div style="font-weight:600">${arTime(r.branchIn) || '—'} ← ${arTime(r.branchOut) || '—'}</div>`;
-            if(r.permInfo){
-              branchCell += `<div style="margin-top:4px"><span class="badge b-blue" style="font-size:10px">${esc(r.permInfo)}</span></div>`;
-            }
-          } else { branchCell = '<span class="muted">—</span>'; }
+          } else {
+            branchCell = '<span class="muted">—</span>';
+          }
+          if(r.permInfo){
+            branchCell += `<div style="margin-top:4px"><span class="badge b-blue" style="font-size:10px">⏱️ ${esc(r.permInfo)}</span></div>`;
+          }
+          if(r.branchNotes){
+            branchCell += `<div style="margin-top:4px;font-size:11px;color:var(--gray-500)">📝 ${esc(r.branchNotes)}</div>`;
+          }
+
           const branchHrs = r.branchNetMins !== null ? fmtMinsAr(r.branchNetMins) : '—';
           const punchHrs  = r.punchMins     !== null ? fmtMinsAr(r.punchMins)     : '—';
           const netDiffTxt = r.netDiff !== null
@@ -4195,7 +4324,8 @@ function renderCompare(){
             : '<span class="badge b-gray">مفيش</span>';
           const issuesTxt = r.issues.length
             ? r.issues.map(i => `<div class="muted" style="font-size:11.5px">• ${esc(i)}</div>`).join('')
-            : '—';
+            : (r.permInfo || r.branchNotes ? '' : '—');
+
           return `<tr class="${cls}">
             <td>${arNum(r.dateKey)}<br><span class="muted" style="font-size:11px">${r.day}</span></td>
             <td>${branchCell}</td>
@@ -4328,7 +4458,7 @@ function renderCompare(){
     <div class="card-header">
       <div>
         <div class="card-title">🔍 مقارنة جدول الفرع مع البصمة</div>
-        <div class="card-subtitle">السماحية: ${arNum(getTol())} دقيقة — الإجازات الرسمية والأجازات الطويلة مستثناة تلقائياً</div>
+        <div class="card-subtitle">السماحية: ${arNum(getTol())} دقيقة — الإجازات الرسمية والأجازات الطويلة والإذن مستثناة تلقائياً</div>
       </div>
     </div>
     <div class="form-row">
@@ -4419,9 +4549,7 @@ function exportComparison(){
   XLSX.writeFile(wb, `مقارنة_${branchName(branchId)}_${today()}.xlsx`);
 }
 
-// ═══════════════════════════════════════════════════════════
-// النسخ الاحتياطي + الصيانة
-// ═══════════════════════════════════════════════════════════
+// Backup & Maintenance
 async function backupSystem(){
   showLoader(true);
   try {
@@ -4563,9 +4691,6 @@ async function changeMaintenancePassword(){
   alert('✅ تم تغيير كلمة المرور');
 }
 
-// ═══════════════════════════════════════════════════════════
-// API + التشغيل
-// ═══════════════════════════════════════════════════════════
 const api = {
   doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
@@ -4588,7 +4713,6 @@ const api = {
   saveCompareTolerance, previewReset, executeReset,
   addHoliday, deleteHoliday,
   backupSystem, restoreSystem, toggleMaintenance, changeMaintenancePassword, renderSystemAdminCard,
-  // HR
   setHrBranch, setHrFrom, setHrTo, setHrFilterType, setHrEmpFilter, clearHrFilters,
   openHrModal, onHrTypeChange, saveHrTransaction, editHrTransaction, deleteHrTransaction
 };
