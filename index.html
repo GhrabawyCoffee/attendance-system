@@ -552,7 +552,7 @@ need('autofill','autoFillFromPunches');
 need('hr_edit','openHrModal saveHrTransaction editHrTransaction');
 need('hr_del','deleteHrTransaction');
 need('upload','handleUpload');
-need('export','exportReport exportComparison printComparison shareDailyWhatsApp shareReportWhatsApp shareEmployeeWhatsApp shareCompareWhatsApp');
+need('export','exportRank exportReport exportComparison printComparison shareDailyWhatsApp shareReportWhatsApp shareEmployeeWhatsApp shareCompareWhatsApp');
 need('emp_edit','addEmp setEmpShift importEmployees transferEmp confirmTransfer deactivateEmp confirmDeactivate reactivateEmp');
 need('emp_del','deleteEmp');
 need('branches','openAddBranchModal setDefaultShift editBranchWhatsApp');
@@ -592,7 +592,7 @@ async function ensureSince(from){
   finally { showLoader(false); }
 }
 const PRE = {
-  generateReport: () => $('repFrom').value, generateComparison: () => $('cmpFrom').value,
+  genRank: () => $('rkFrom').value, generateReport: () => $('repFrom').value, generateComparison: () => $('cmpFrom').value,
   generateEmployeeReport: () => $('empRepFrom').value,
   setDailyDate: d => { const x = new Date(d + 'T00:00:00'); x.setDate(x.getDate()-1); return d ? localKey(x) : DB.since; },
   backupSystem: () => '', previewReset: () => '', executeReset: () => ''
@@ -822,7 +822,7 @@ function startLive(){
   ['daily','punches','employees','shifts','branches','holidays','hr'].filter(c => c !== 'punches' || seePunch()).forEach(col => {
     unsubs.push(onSnapshot(dated(col), snap => {
       DB[col] = mine(col, snap.docs.map(d => ({ id: d.id, ...d.data() })));
-      if(currentUser && !['reports','employee','compare'].includes(activePage)) refreshPage();
+      if(currentUser && !['reports','employee','compare','rank'].includes(activePage)) refreshPage();
     }, err => { console.error('onSnapshot error for', col, err); }));
   });
   unsubs.push(onSnapshot(collection(db, 'settings'), snap => {
@@ -890,17 +890,17 @@ function toggleSidebar(){ $('sidebar').classList.toggle('open'); }
 function pages(){
   return [['dashboard','📊','الرئيسية','dash'],['daily','📅','التسجيل اليومي','daily_view'],['hr','💼','السلف والجزاءات','hr_view'],
     ['settings','⚙️','الإعدادات',''],['uploads','📥','رفع البصمة','upload'],['reports','📈','التقارير','reports_view'],
-    ['employee','👤','سجل الموظف','reports_view'],['employees','🧑‍💼','الموظفين','emp_view'],['compare','🔍','المقارنة','compare_view'],['calc','⚖️','الحسابات','calc'],['logs','🧾','سجل التعديلات','logs']]
+    ['employee','👤','سجل الموظف','reports_view'],['rank','🏆','تقييم الفروع','reports_view'],['employees','🧑‍💼','الموظفين','emp_view'],['compare','🔍','المقارنة','compare_view'],['calc','⚖️','الحسابات','calc'],['logs','🧾','سجل التعديلات','logs']]
     .filter(x => x[0] === 'dashboard' || (x[3] ? can(x[3]) : ['branches','shifts','holidays','brand'].some(can)))
     .map(x => ({ id:x[0], icon:x[1], label:x[2] }));
 }
-const NAV_GROUPS = [['التشغيل',['dashboard','daily','uploads','compare']],['الموارد البشرية',['employees','hr','employee','reports']],['الإدارة',['calc','logs','settings']]];
+const NAV_GROUPS = [['التشغيل',['dashboard','daily','uploads','compare']],['الموارد البشرية',['employees','hr','employee','reports','rank']],['الإدارة',['calc','logs','settings']]];
 const NAV_ICONS = {
   dashboard:'M3 11l9-8 9 8M5 10v10h14V10', daily:'M4 6h16v15H4zM4 10h16M8 3v4M16 3v4M9 15l2 2 4-4',
   uploads:'M12 16V4M7 9l5-5 5 5M4 20h16', compare:'M7 4v16M17 4v16M3 8l4-4 4 4M13 16l4 4 4-4',
   employees:'M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-4 3-6 7-6s7 2 7 6M16 4a4 4 0 010 7M18 15c3 .5 4 2.5 4 6',
   hr:'M3 7h18v13H3zM9 7V4h6v3M3 13h18', employee:'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c0-4 4-6 8-6s8 2 8 6',
-  reports:'M4 20V10M10 20V4M16 20v-7M22 20H2', calc:'M5 3h14v18H5zM8 7h8M8 12h2M14 12h2M8 17h2M14 17h2',
+  reports:'M4 20V10M10 20V4M16 20v-7M22 20H2', rank:'M8 4h8v6a4 4 0 01-8 0zM8 6H4c0 3 1 5 4 5M16 6h4c0 3-1 5-4 5M12 14v5M8 21h8', calc:'M5 3h14v18H5zM8 7h8M8 12h2M14 12h2M8 17h2M14 17h2',
   logs:'M6 3h9l4 4v14H6zM9 12h7M9 16h7', settings:'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4'
 };
 function buildNav(){
@@ -942,9 +942,9 @@ function getCurrentPrintBranch(){
 }
 function readLocalBackup(){ try { return +localStorage.getItem('lastBackup') || 0; } catch(e){ return 0; } }
 function renderPage(){
-  const titles = { employees:'الموظفين', dashboard:'الرئيسية', daily:'التسجيل اليومي', hr:'💼 السلف والجزاءات', settings:'الإعدادات', uploads:'رفع البصمة', reports:'التقارير', employee:'سجل الموظف', compare:'🔍 المقارنة', calc:'⚖️ الحسابات', logs:'🧾 سجل التعديلات' };
+  const titles = { rank:'تقييم الفروع', employees:'الموظفين', dashboard:'الرئيسية', daily:'التسجيل اليومي', hr:'💼 السلف والجزاءات', settings:'الإعدادات', uploads:'رفع البصمة', reports:'التقارير', employee:'سجل الموظف', compare:'🔍 المقارنة', calc:'⚖️ الحسابات', logs:'🧾 سجل التعديلات' };
   $('pageTitle').textContent = titles[activePage] || '';
-  const content = { employees: () => `<div class="card">${renderEmployeesTab()}</div>`, dashboard: renderDashboard, daily: renderDaily, hr: renderHr, settings: renderSettings, uploads: renderUploads, reports: renderReports, employee: renderEmployeeHistory, compare: renderCompare, calc: renderCompareSettingsTab, logs: renderLogs };
+  const content = { rank: renderRank, employees: () => `<div class="card">${renderEmployeesTab()}</div>`, dashboard: renderDashboard, daily: renderDaily, hr: renderHr, settings: renderSettings, uploads: renderUploads, reports: renderReports, employee: renderEmployeeHistory, compare: renderCompare, calc: renderCompareSettingsTab, logs: renderLogs };
   let banner = '';
   if(DB.settings?.maintenance){
     banner = `<div class="alert alert-danger" style="margin-bottom:16px;font-size:14px">
@@ -3430,19 +3430,25 @@ async function handleUpload(ev){
     });
     if(!people.size){ alert('مفيش ولا سطر مقروء في الملف'); return; }
     await ensureSince(minDate);
+    // يوزر الفرع محمّل موظفين فرعه بس، فبنقرا الكل وقت الرفع عشان مايتضافش موظف مرتين
+    let emps = DB.employees, partial = false;
+    if(currentUser.branchId){
+      try { emps = (await getDocs(collection(db, 'employees'))).docs.map(d => ({ id: d.id, ...d.data() })); }
+      catch(e){ partial = true; }
+    }
     const list = [...people.values()].map(p => {
-      const same = DB.employees.filter(e => p.code ? norm(e.code) === norm(p.code) : e.branchId === bId && norm(e.name) === norm(p.name));
+      const same = emps.filter(e => p.code ? norm(e.code) === norm(p.code) : e.branchId === bId && norm(e.name) === norm(p.name));
       const emp = same.find(e => e.branchId === bId && e.active !== false) || same.find(e => e.active !== false) || same[0];
       const kind = !emp ? 'new' : emp.active === false ? 'off' : emp.branchId === bId ? 'here' : 'other';
       return { ...p, emp, kind };
     });
-    UP = { bId, replace, list, badRows };
+    UP = { bId, replace, list, badRows, partial };
     previewUpload();
   } catch(err){ alert('خطأ في قراءة الملف: ' + err.message); }
   finally { showLoader(false); }
 }
 function previewUpload(){
-  const { bId, replace, list, badRows } = UP;
+  const { bId, replace, list, badRows, partial } = UP;
   const count = k => list.filter(p => p.kind === k).length;
   const section = (kind, title, note, checked, disabled) => {
     const rows = list.map((p, i) => [p, i]).filter(([p]) => p.kind === kind);
@@ -3452,9 +3458,10 @@ function previewUpload(){
   };
   showModal(`<div class="modal-header">مراجعة ملف البصمة قبل الرفع</div>
     <div class="alert alert-info">الفرع: ${esc(branchName(bId))}. مفيش حاجة اتحفظت لحد دلوقتي.${replace ? ' الرفع «استبدال»: بصمات الموظفين المختارين في أيام الملف هتتمسح وتترفع من جديد.' : ''}${badRows ? ` فيه ${badRows} سطر مش مقروء وهيتساب.` : ''}</div>
+    ${partial ? '<div class="alert alert-info" style="color:var(--danger)"><b>تنبيه:</b> حسابك مش قادر يقارن بموظفين الفروع التانية. أي موظف «جديد» ممكن يكون متسجل في فرع تاني، فراجع مع الأدمن قبل ما تضيفه.</div>' : ''}
     <div style="max-height:50vh;overflow:auto">
     ${section('new', 'موظفين جداد هيتضافوا', can('emp_edit') ? 'شيل الصح من اللي مش عايز تضيفه.' : 'معندكش صلاحية إضافة موظفين.', can('emp_edit'), !can('emp_edit'))}
-    ${section('other', 'موجودين في فرع تاني', 'علّم على اللي عايز تنقله للفرع ده. من غير صح مش هترفع بصماته.', false, !can('emp_edit'))}
+    ${section('other', 'موجودين في فرع تاني', currentUser.branchId ? 'النقل من فرع لفرع بيعمله الأدمن. بصماتهم مش هترفع.' : 'علّم على اللي عايز تنقله للفرع ده. من غير صح مش هترفع بصماته.', false, !can('emp_edit') || !!currentUser.branchId)}
     ${section('off', 'موقوفين أو خدمتهم منتهية', 'علّم لو عايز ترفع بصماتهم برضه.', false)}
     ${section('here', 'موجودين في الفرع', 'هترفع بصماتهم بس.', true)}
     </div>
@@ -3884,6 +3891,72 @@ function exportReport(){
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'تقرير');
   XLSX.writeFile(wb, `تقرير_${branchName(lastReport.branchId)}_${today()}.xlsx`);
+}
+
+// Branch ranking
+function rankData(){
+  const t = today(), from = UI.rkFrom || t.slice(0,8) + '01', to = UI.rkTo || t;
+  const inRange = d => d.dateKey >= from && d.dateKey <= to;
+  const branches = DB.branches.map(b => {
+    const ids = new Set([...DB.daily, ...DB.punches].filter(d => d.branchId === b.id && inRange(d)).map(d => d.empId));
+    const emps = DB.employees.filter(e => ids.has(e.id)).map(e => {
+      const n = { emp:e, ok:0, late:0, short:0, absent:0, incomplete:0 };
+      calcEmp(e, from, to, b.id).days.forEach(d => {
+        if(d.dateKey > t || (d.dateKey === t && d.status === 'بصمة ناقصة')) return; // يوم لسه ما خلصش
+        const k = { 'منتظم':'ok', 'تأخير':'late', 'عجز':'short', 'غياب':'absent', 'بصمة ناقصة':'incomplete' }[d.status];
+        if(k) n[k]++;
+      });
+      n.days = n.ok + n.late + n.short + n.absent + n.incomplete;
+      n.pct = n.days ? Math.round(n.ok / n.days * 100) : null;
+      return n;
+    }).filter(n => n.days);
+    const sum = k => emps.reduce((a, n) => a + n[k], 0);
+    const perms = DB.daily.filter(d => d.branchId === b.id && inRange(d) && d.permType && d.permType !== 'none')
+      .sort((x, y) => x.dateKey.localeCompare(y.dateKey)).map(d => ({
+        name: DB.employees.find(e => e.id === d.empId)?.name || '—', date: d.dateKey,
+        type: PERM[permKey(d)] || d.permType, hours: d.permType === 'hour' ? num(d.permHours) : '', reason: d.notes || '' }));
+    const r = { b, emps, perms, days: sum('days'), ok: sum('ok'), late: sum('late'), short: sum('short'), absent: sum('absent'), incomplete: sum('incomplete') };
+    r.pct = r.days ? Math.round(r.ok / r.days * 100) : null;
+    return r;
+  }).sort((x, y) => (y.pct ?? -1) - (x.pct ?? -1) || y.days - x.days);
+  return { from, to, branches };
+}
+// لازم يكون ليه نص أيام أكتر موظف على الأقل، عشان اللي حضر يوم واحد مايطلعش الأول
+function topEmps(list, n){
+  const min = Math.ceil(Math.max(0, ...list.map(x => x.days)) / 2);
+  return list.filter(x => x.days >= min).sort((a, b) => b.pct - a.pct || b.days - a.days).slice(0, n);
+}
+function renderRank(){
+  const { from, to, branches } = rankData();
+  const table = (head, rows) => `<div class="table-wrap"><table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  const pct = v => v === null ? '<span class="muted">مفيش بيانات</span>' : `<b style="color:var(${v >= 80 ? '--primary' : '--danger'})">${v}%</b>`;
+  const card = (title, body) => `<div class="card"><div class="card-header"><div class="card-title">${title}</div></div>${body}</div>`;
+  const all = branches.flatMap(r => r.emps.map(n => ({ ...n, branch: r.b.name })));
+  const empRows = (list, withBranch) => table(['#','الموظف', ...(withBranch ? ['الفرع'] : []), 'الالتزام','أيام','تأخير','غياب'],
+    list.map((n, i) => [i + 1, esc(n.emp.name), ...(withBranch ? [esc(n.branch)] : []), pct(n.pct), n.days, n.late, n.absent]));
+  return card('تقييم الفروع والالتزام', `<div class="form-row">
+      <div class="field" style="max-width:180px"><label>من</label><input type="date" id="rkFrom" value="${from}"></div>
+      <div class="field" style="max-width:180px"><label>إلى</label><input type="date" id="rkTo" value="${to}"></div>
+      <button class="btn btn-primary" onclick="genRank()">عرض</button>
+      <button class="btn btn-outline" onclick="exportRank()">📥 Excel</button>
+    </div>
+    <p class="muted">نسبة الالتزام = الأيام المنتظمة ÷ (المنتظمة + التأخير + العجز + الغياب + البصمة الناقصة). الأجازات والراحات والمهمات مش محسوبة.</p>`)
+    + card('ترتيب الفروع', table(['#','الفرع','الالتزام','تأخير','عجز','غياب','بصمة ناقصة','أذونات'],
+        branches.map((r, i) => [r.pct === null ? '—' : i + 1, esc(r.b.name), pct(r.pct), r.late, r.short, r.absent, r.incomplete, r.perms.length])))
+    + (all.length ? card('الأكثر التزاماً', empRows(topEmps(all, 10), branches.length > 1)) : '')
+    + branches.map(r => card(`${esc(r.b.name)}: الأذونات (${r.perms.length})`,
+        (r.perms.length ? table(['الموظف','التاريخ','نوع الإذن','الساعات','السبب'], r.perms.map(p => [esc(p.name), p.date, esc(p.type), p.hours, esc(p.reason)])) : '<p class="muted">مفيش أذونات في الفترة دي.</p>')
+        + (r.emps.length ? `<div class="card-title" style="margin:14px 0 8px">الأكثر التزاماً في الفرع</div>${empRows(topEmps(r.emps, 3), false)}` : ''))).join('');
+}
+function genRank(){ UI.rkFrom = $('rkFrom').value; UI.rkTo = $('rkTo').value; renderPage(); }
+function exportRank(){
+  const { from, to, branches } = rankData();
+  const wb = XLSX.utils.book_new();
+  const add = (name, rows) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), name);
+  add('الفروع', branches.map(r => ({ 'الفرع': r.b.name, 'الالتزام %': r.pct ?? '', 'تأخير': r.late, 'عجز': r.short, 'غياب': r.absent, 'بصمة ناقصة': r.incomplete, 'أذونات': r.perms.length })));
+  add('الموظفين', branches.flatMap(r => r.emps.map(n => ({ 'الفرع': r.b.name, 'الموظف': n.emp.name, 'الالتزام %': n.pct, 'أيام': n.days, 'تأخير': n.late, 'غياب': n.absent }))));
+  add('الأذونات', branches.flatMap(r => r.perms.map(p => ({ 'الفرع': r.b.name, 'الموظف': p.name, 'التاريخ': p.date, 'النوع': p.type, 'الساعات': p.hours, 'السبب': p.reason }))));
+  XLSX.writeFile(wb, `تقييم_الفروع_${from}_${to}.xlsx`);
 }
 
 // Employee History
@@ -4992,7 +5065,7 @@ const api = {
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
   setDailyBranch, setDailyDate, setDailyFilter, setStatus, saveCard, saveAll, copyFromYesterday, togglePermField, markAllPresent,
   setDailySearch, setEmpSearch, setUpSearch, setUpBranchFilter, autoFillFromPunches,
-  handleUpload, generateReport, exportReport, viewBranchToday,
+  handleUpload, genRank, exportRank, generateReport, exportReport, viewBranchToday,
   transferEmp, confirmTransfer, deactivateEmp, confirmDeactivate, reactivateEmp,
   showEmpDetails, closeModal, openEmpHistory,
   generateEmployeeReport, exportEmployeeReport,
