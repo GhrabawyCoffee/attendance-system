@@ -2056,6 +2056,7 @@ async function saveCalcRule(){
   const rules = copyRules(), rule = {};
   if($('ruleOt').value) rule.calcOvertime = $('ruleOt').value === '1';
   if($('ruleLate').value) rule.calcLate = $('ruleLate').value === '1';
+  Object.keys(CALC).forEach(k => { const v = $('rule_' + k).value; if(v) rule[k] = v; });
   if(Object.keys(rule).length) rules[type][id] = rule; else delete rules[type][id];
   await saveMaintenanceSettings({ calcRules: rules });
   renderPage();
@@ -2072,6 +2073,7 @@ function renderCalcRules(){
   const rows = ['branches','emps'].flatMap(type => Object.entries(rules[type]).map(([id, r]) => {
     const name = type === 'branches' ? 'فرع: ' + branchName(id) : 'موظف: ' + (DB.employees.find(e => e.id === id)?.name || '—');
     return `<tr><td>${esc(name)}</td><td>${txt(r.calcOvertime)}</td><td>${txt(r.calcLate)}</td>
+      <td>${Object.entries(CALC).filter(([k]) => r[k] !== undefined).map(([k,[label,list]]) => label + ': ' + (list.find(x => x[0] === String(r[k]))?.[1] || '')).join('<br>') || 'زي العام'}</td>
       <td><button class="btn btn-danger btn-sm" onclick="deleteCalcRule('${type}','${id}')">حذف</button></td></tr>`;
   })).join('');
   return `<div class="card"><b>استثناء لفرع أو موظف</b>
@@ -2082,9 +2084,10 @@ function renderCalcRules(){
       </select></div>
       <div class="field"><label>الإضافي</label>${opts('ruleOt')}</div>
       <div class="field"><label>التأخير</label>${opts('ruleLate')}</div>
+      ${Object.entries(CALC).map(([k,[label,list]]) => `<div class="field"><label>${label}</label><select id="rule_${k}"><option value="">زي العام</option>${list.map(([v,t]) => `<option value="${v}">${t}</option>`).join('')}</select></div>`).join('')}
       <button class="btn btn-primary" onclick="saveCalcRule()">💾 حفظ</button>
     </div>
-    ${rows ? `<div class="table-wrap"><table><tr><th>على مين</th><th>الإضافي</th><th>التأخير</th><th></th></tr>${rows}</table></div>` : '<div class="muted">مفيش استثناءات</div>'}
+    ${rows ? `<div class="table-wrap"><table><tr><th>على مين</th><th>الإضافي</th><th>التأخير</th><th>باقي القواعد</th><th></th></tr>${rows}</table></div>` : '<div class="muted">مفيش استثناءات</div>'}
   </div>`;
 }
 async function setCalcOption(key, on){
@@ -2096,7 +2099,8 @@ function renderCompareSettingsTab(){
   const sw = (key, label) => `<label style="display:flex;gap:8px;align-items:center;margin-bottom:10px;font-weight:700">
     <input type="checkbox" style="width:18px;height:18px" ${DB.settings?.[key] === false ? '' : 'checked'} onchange="setCalcOption('${key}', this.checked)"> ${label}</label>`;
   return `
-    <div class="card"><div class="muted">العام (للكل)</div>${sw('calcOvertime','حساب الإضافي')}${sw('calcLate','حساب التأخير')}</div>
+    <div class="card"><div class="muted">العام (للكل)</div>${sw('calcOvertime','حساب الإضافي')}${sw('calcLate','حساب التأخير')}
+      <div class="form-row">${Object.entries(CALC).map(([k,[label,list]]) => `<div class="field"><label>${label}</label><select onchange="setCalcOption('${k}', this.value)">${list.map(([v,t]) => `<option value="${v}" ${String(DB.settings?.[k] ?? list[0][0]) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`).join('')}</div></div>
     ${renderCalcRules()}
     <div class="card" style="background:var(--gray-50);box-shadow:none;border:1px solid var(--gray-200)">
       <div style="font-size:14px;font-weight:700;margin-bottom:14px">⚖️ إعدادات المقارنة</div>
@@ -3301,8 +3305,36 @@ function detectShift(empId, excludeDate){
   return { start, end, hours: Math.round(hours*10)/10, name:'تلقائي', graceMins: 15, offDays: [], detected: true };
 }
 
+const CALC = {
+  restDayMode: ['شغل يوم الراحة/الإجازة', [['none','ما يتحسبش'],['overtime','الساعات كلها إضافي'],['day','يوم إضافي كامل'],['attend','حضور من غير إضافي']]],
+  lateMode: ['التأخير بعد السماح', [['all','يتحسب كله'],['excess','الزيادة عن السماح بس']]],
+  otMin: ['الإضافي يتحسب', [['0','من أول دقيقة'],['15','لو وصل 15 دقيقة'],['30','لو وصل 30 دقيقة'],['60','لو وصل ساعة']]]
+};
+function calcVal(key, emp, bId){
+  const r = DB.settings?.calcRules || {};
+  return String(r.emps?.[emp.id]?.[key] ?? r.branches?.[bId]?.[key] ?? DB.settings?.[key] ?? CALC[key][1][0][0]);
+}
+// شغل يوم الراحة أو الإجازة الرسمية حسب الاختيار
+function offWork(label, emp, dateKey, rec, punches, bId, sh){
+  const mode = calcVal('restDayMode', emp, bId);
+  if(mode === 'none' || (rec?.status && rec.status !== 'present')) return null;
+  const list = (punches || []).slice().sort((a,b) => a.timeMs - b.timeMs);
+  const cin = list.find(p => /in/i.test(p.status||'')) || list[0];
+  const cout = list.filter(p => /out/i.test(p.status||'')).pop();
+  const timeIn = cin ? fmtHM(cin.timeMs) : (rec?.timeIn || '');
+  const timeOut = cout ? fmtHM(cout.timeMs) : (rec?.timeOut || '');
+  const work = calcPunchMins(timeIn, timeOut);
+  if(!work) return null;
+  sh = sh || getShift(rec?.shiftId || emp.shiftId || getBranch(bId)?.defaultShiftId) || { start:'—', end:'—', hours:8 };
+  let ot = mode === 'overtime' ? work : mode === 'day' ? Math.round(sh.hours * 60) : 0;
+  if(!calcOn('calcOvertime', emp, bId)) ot = 0;
+  return mkDay(dateKey, label, work, 0, ot, 0, 0, sh, timeIn, timeOut);
+}
+
 function calcDay(emp, dateKey, dailyRec, punches, branchId){
   if(isHoliday(dateKey)){
+    const worked = offWork('عمل في إجازة', emp, dateKey, dailyRec, punches, branchId || emp.branchId);
+    if(worked) return worked;
     return mkDay(dateKey, 'أجازة رسمية', 0, 0, 0, 0, 0,
       { start:'—', end:'—', hours:0, graceMins:0, offDays:[], name:'إجازة' }, '—', '—');
   }
@@ -3321,7 +3353,7 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
 
   const dow = new Date(dateKey + 'T00:00:00').getDay();
   if(sh.offDays && sh.offDays.includes(dow)){
-    return mkDay(dateKey, 'راحة', 0, 0, 0, 0, 0, sh, '—', '—');
+    return offWork('عمل يوم راحة', emp, dateKey, dailyRec, punches, bId, sh) || mkDay(dateKey, 'راحة', 0, 0, 0, 0, 0, sh, '—', '—');
   }
 
   const status = dailyRec?.status || 'present';
@@ -3364,9 +3396,11 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   if(diff > 720) diff -= 1440;
   let lateRaw = Math.max(0, diff);
   if(lateRaw <= (sh.graceMins||0)) lateRaw = 0;
+  else if(calcVal('lateMode', emp, bId) === 'excess') lateRaw -= (sh.graceMins||0);
   const requiredMins = Math.max(0, shiftMins - excusedMins);
   let overtime = workMins - requiredMins;
   if(!calcOn('calcOvertime', emp, bId)) overtime = Math.min(0, overtime);
+  if(overtime > 0 && overtime < +calcVal('otMin', emp, bId)) overtime = 0;
   const netLate = !calcOn('calcLate', emp, bId) ? 0 : Math.max(0, lateRaw - (permType === 'hour' ? Math.round(permHours*60) : 0));
   let statusLabel = 'منتظم';
   if(netLate > 0) statusLabel = 'تأخير';
