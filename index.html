@@ -411,6 +411,7 @@ tbody tr:hover td{background:rgba(15,118,110,.05)}
 .dash-actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
 .dash-actions .btn{background:#fff}
 .dash-stat{display:block}
+.dash-hero~.stats{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
 .dash-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;align-items:start}
 .dash-grid .card{margin:0}
 .dash-list{list-style:none;margin-top:8px}
@@ -434,6 +435,23 @@ td,th{padding:11px 12px;border-bottom:1px solid var(--gray-100)}
 .btn{min-height:36px}
 .btn-sm{min-height:30px}
 input:not([type=checkbox]):not([type=radio]),select,textarea{border-radius:8px}
+.dash-charts{display:grid;grid-template-columns:minmax(260px,1fr) minmax(0,2fr);gap:14px;margin-bottom:14px}
+.dash-charts .card{margin:0;min-width:0}
+@media(max-width:800px){.dash-charts{grid-template-columns:1fr}}
+.ch-donut{width:170px;height:170px;border-radius:50%;margin:16px auto;display:grid;place-items:center}
+.ch-donut>div{width:122px;height:122px;border-radius:50%;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.ch-donut b{font-size:28px}
+.ch-legend{display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:center;font-size:12px;margin-top:10px}
+.ch-legend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-inline-end:5px}
+.ch-cols{display:flex;gap:6px;height:210px;margin-top:14px;direction:ltr}
+.ch-cols>div{flex:1;display:flex;flex-direction:column;text-align:center;min-width:0}
+.ch-cols p{flex:1;display:flex;flex-direction:column-reverse;border-bottom:1px solid var(--gray-200)}
+.ch-cols i{display:block;flex:none}
+.ch-cols em{font-style:normal;font-size:11px;height:16px}
+.ch-cols small{font-size:11px;color:var(--gray-500)}
+.ch-bar{display:grid;grid-template-columns:minmax(0,1.3fr) 2fr auto;gap:10px;align-items:center;margin-top:12px}
+.ch-bar i{height:9px;background:var(--gray-100);border-radius:9px;overflow:hidden}
+.ch-bar b{display:block;height:100%;background:var(--primary)}
 input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
 }
 </style>
@@ -941,6 +959,30 @@ function renderPage(){
   updatePrintBranding(getCurrentPrintBranch());
 }
 
+const CH = [['present','حاضر','#0f9f7a'],['absent','غياب','#e5484d'],['leave','أجازة','#3b82f6'],['mission','مهمة','#8b5cf6'],['none','ما اتسجلش','#cbd5d9']];
+function dashCharts(ids, emps, n, missing){
+  const card = (title, body) => `<div class="card dash-panel"><div class="card-title">${title}</div>${body}</div>`;
+  const legend = keys => `<div class="ch-legend">${keys.map(([, label, color, v]) => `<span><i style="background:${color}"></i>${label}${v === undefined ? '' : ' ' + v}</span>`).join('')}</div>`;
+  const vals = { ...n, none: missing }, total = emps.length || 1;
+  let at = 0;
+  const slices = CH.map(([k,, c]) => { const from = at; at += (vals[k] || 0) / total * 100; return `${c} ${from}% ${at}%`; }).join(',');
+  const donut = card('حضور النهاردة', `<div class="ch-donut" style="background:conic-gradient(${emps.length ? slices : '#cbd5d9 0 100%'})"><div><b>${Math.round(n.present / total * 100)}%</b><small>حضور</small></div></div>${legend(CH.map(c => [...c, vals[c[0]] || 0]))}`);
+  const empIds = new Set(emps.map(e => e.id));
+  const days = [...Array(14)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 13 + i); const key = localKey(d);
+    const c = { present:0, absent:0, leave:0, mission:0 };
+    DB.daily.forEach(r => { if(r.dateKey === key && ids.has(r.branchId) && empIds.has(r.empId)) c[r.status || 'present']++; });
+    return { key, c, sum: c.present + c.absent + c.leave + c.mission }; });
+  const max = Math.max(1, ...days.map(d => d.sum));
+  const trend = card('آخر 14 يوم (حسب تسجيل الفرع)', `<div class="ch-cols">${days.map(d => `<div title="${d.key}: حاضر ${d.c.present}، غياب ${d.c.absent}، أجازة ${d.c.leave}، مهمة ${d.c.mission}"><em>${d.sum || ''}</em><p>${CH.slice(0,4).map(([k,, color]) => `<i style="height:${d.c[k] / max * 100}%;background:${color}"></i>`).join('')}</p><small>${+d.key.slice(8)}</small></div>`).join('')}</div>${legend(CH.slice(0,4))}`);
+  const month = today().slice(0,7);
+  const bars = (title, rows, empty) => card(title, rows.length ? rows.map(([name, v, top, label]) => `<div class="ch-bar"><span>${esc(name)}</span><i><b style="width:${Math.min(100, v / top * 100)}%"></b></i><small>${label}</small></div>`).join('') : `<p class="dash-empty">${empty}</p>`);
+  const monthRecs = DB.daily.filter(r => r.dateKey.startsWith(month) && ids.has(r.branchId) && empIds.has(r.empId));
+  const count = test => emps.map(e => [e.name, monthRecs.filter(r => r.empId === e.id && test(r)).length]).filter(x => x[1]).sort((a,b) => b[1] - a[1]).slice(0,6);
+  const perms = count(r => r.permType && r.permType !== 'none'), abs = count(r => r.status === 'absent');
+  return `<div class="dash-charts">${donut}${trend}</div><div class="dash-grid" style="margin-bottom:14px">${
+    bars('أذونات الشهر', perms.map(([nm,v]) => [nm, v, PERM_LIMIT, v + ' من ' + PERM_LIMIT]), 'مفيش أذونات الشهر ده.')}${
+    bars('أكتر غياب الشهر ده', abs.map(([nm,v]) => [nm, v, abs[0][1], v + ' يوم']), 'مفيش غياب الشهر ده.')}</div>`;
+}
 function renderDashboard(){
   const t = today(), mine = currentUser.branchId;
   const branches = DB.branches.filter(b => !mine || b.id === mine);
@@ -952,7 +994,7 @@ function renderDashboard(){
     ? `<ul class="dash-list">${rows.slice(0,12).map(r => `<li><span>${esc(r[0])}</span><small>${esc(r[1])}</small></li>`).join('')}</ul>${rows.length > 12 ? `<small>و ${rows.length - 12} كمان</small>` : ''}`
     : `<p class="dash-empty">${empty}</p>`;
   const actions = pages().filter(p => p.id !== 'dashboard')
-    .map(p => `<button class="btn btn-outline" onclick="navigateTo('${p.id}')">${p.icon} ${p.label}</button>`).join('');
+    .map(p => `<button class="btn btn-outline" onclick="navigateTo('${p.id}')">${p.label}</button>`).join('');
   let html = `<div class="dash-hero">
       <h2>أهلاً ${esc(currentUser.name)}</h2>
       <p>${dayName(t)} ${t}، ${mine ? esc(branchName(mine)) : 'كل الفروع'}${isHoliday(t) ? '، إجازة رسمية: ' + esc(getHoliday(t).name) : ''}</p>
@@ -971,6 +1013,7 @@ function renderDashboard(){
       if(s !== 'present') away.push([e.name, names[s]]);
     });
     html += `<div class="stats">${stat(emps.length,'الموظفين')}${stat(n.present,'حاضر')}${stat(n.absent,'غياب')}${stat(n.leave,'أجازة')}${stat(n.mission,'مهمة')}${stat(missing.length,'لسه ما اتسجلش')}</div>`;
+    html += dashCharts(ids, emps, n, missing.length);
     panels += panel('لسه ما اتسجلوش النهاردة', list(missing, emps.length ? 'كل الموظفين اتسجلوا.' : 'مفيش موظفين لسه.'));
     panels += panel('غياب وأجازات ومهمات النهاردة', list(away, 'مفيش.'));
     if(branches.length > 1){
