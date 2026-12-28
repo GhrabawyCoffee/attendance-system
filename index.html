@@ -506,7 +506,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const auth2 = getAuth(initializeApp(firebaseConfig, 'creator'));
 const toEmail = u => u.includes('@') ? u : u.toLowerCase() + '@attendance.local';
-const PERMS = { daily_view:'عرض التسجيل اليومي', daily_edit:'تسجيل وتعديل اليومي', autofill:'ملء تلقائي من البصمة', punch_read:'رؤية أوقات البصمة',
+const PERMS = { perm_extra:'تجاوز حد الأذونات (3 في الشهر)', daily_view:'عرض التسجيل اليومي', daily_edit:'تسجيل وتعديل اليومي', autofill:'ملء تلقائي من البصمة', punch_read:'رؤية أوقات البصمة',
   hr_view:'عرض السلف والجزاءات', hr_edit:'إضافة وتعديل السلف', hr_del:'حذف السلف', upload:'رفع البصمة',
   reports_view:'التقارير وسجل الموظف', export:'تصدير وطباعة وإرسال', compare_view:'المقارنة',
   emp_view:'عرض الموظفين', emp_edit:'إضافة وتعديل ونقل الموظفين', emp_del:'حذف الموظفين',
@@ -579,7 +579,8 @@ const UI = {};
 
 const DAYS = ['الأحد','الإثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
 const STATUS = { present:'حاضر', absent:'غائب', leave:'أجازة', mission:'مهمة' };
-const PERM = { none:'بدون', hour:'إذن ساعات', day:'يوم كامل' };
+const PERM = { none:'بدون إذن', 'hour:late':'إذن تأخير', 'hour:early':'إذن انصراف بدري', 'hour:mid':'خروج أثناء اليوم', hour:'إذن ساعات', day:'إذن يوم كامل', 'day:sick':'إذن مرضي', 'day:casual':'أجازة عارضة' };
+const permKey = r => r?.permKind ? r.permType + ':' + r.permKind : (r?.permType || 'none');
 const DEFAULT_TOL = 15;
 const PBKDF2_ITER = 100000;
 
@@ -915,6 +916,7 @@ function renderPage(){
     banner += `<div class="alert alert-warning no-print">💾 مفيش نسخة احتياطية من أسبوع أو أكتر.
       <button class="btn btn-warning btn-sm" onclick="backupSystem()">نزّل دلوقتي</button></div>`;
   }
+  if(activePage === 'daily' && can('daily_edit')) banner += permCard();
   $('mainContent').innerHTML = banner + (pages().some(i => i.id === activePage) ? content[activePage]() : '<div class="card">لا توجد صلاحيات لهذا الحساب</div>');
   updatePrintBranding(getCurrentPrintBranch());
 }
@@ -973,6 +975,62 @@ function renderDashboard(){
 }
 function viewBranchToday(bId){ UI.dailyBranch = bId; UI.dailyDate = today(); navigateTo('daily'); }
 
+const permNorm = x => String(x).replace(/[أإآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).trim();
+function parsePermLine(line, emps){
+  const text = line.replace(/^\s*\[[^\]]*\]\s*[^:]*:\s*/,'').trim(), n = permNorm(text);
+  const dm = [...n.matchAll(/(\d{1,2})\s*[\/-]\s*(\d{1,2})(?:\s*[\/-]\s*(\d{4}))?/g)].pop();
+  if(!dm) return { text, error:'مفيش تاريخ' };
+  const now = new Date();
+  const years = dm[3] ? [+dm[3]] : [-1,0,1].map(k => now.getFullYear()+k);
+  const d = years.map(y => new Date(y, dm[2]-1, +dm[1])).sort((a,b) => Math.abs(a-now) - Math.abs(b-now))[0];
+  if(d.getMonth() !== dm[2]-1) return { text, error:'تاريخ غلط' };
+  const words = n.split(/\.{2,}|…|اذن/)[0].split(/\s+/).filter(Boolean);
+  const found = words.length ? emps.filter(e => { const w = permNorm(e.name).split(/\s+/); return words.every(x => w.includes(x)); }) : [];
+  if(found.length !== 1) return { text, error: found.length ? 'الاسم بينطبق على أكتر من موظف' : 'الاسم مش موجود' };
+  const body = n.replace(dm[0],''), num1 = body.match(/(\d+(?:\.\d+)?)\s*ساع/);
+  const hours = /ساعتين/.test(body) ? 2 : /نص\s*ساعه/.test(body) ? .5 : num1 ? +num1[1] : /ساعه/.test(body) ? 1 : 0;
+  if(!hours && !/مرضي|يوم/.test(body)) return { text, error:'نوع الإذن مش واضح' };
+  return { text, emp: found[0], dateKey: localKey(d), permType: hours ? 'hour' : 'day', permHours: hours,
+    permKind: hours ? (/تاخير/.test(body) ? 'late' : /انصراف/.test(body) ? 'early' : '') : (/مرضي/.test(body) ? 'sick' : /عارض/.test(body) ? 'casual' : '') };
+}
+function permCard(){
+  if(!(currentUser.branchId || UI.dailyBranch)) return '';
+  return `<div class="card no-print" style="margin-bottom:14px"><div class="card-title">أذونات من الواتساب</div>
+    <p class="muted">الصق الرسايل، كل إذن في سطر. مثال: محمد ايمن..اذن ساعه تاخير.. 13/12</p>
+    <textarea rows="3" style="width:100%;margin:8px 0;padding:10px" oninput="setPermText(this.value)">${esc(UI.permText || '')}</textarea>
+    <button class="btn btn-primary btn-sm" onclick="savePerms()">سجّل الأذونات</button></div>`;
+}
+function setPermText(v){ UI.permText = v; }
+async function savePerms(){
+  const bId = currentUser.branchId || UI.dailyBranch;
+  if(!can('daily_edit') || !bId) return;
+  const emps = DB.employees.filter(e => e.branchId === bId && e.active !== false);
+  const all = String(UI.permText || '').split('\n').filter(l => l.trim()).map(l => parsePermLine(l, emps));
+  all.forEach(r => { if(!r.error && DB.since && r.dateKey < DB.since) r.error = 'تاريخ قديم، سجّله من اليومي'; });
+  const ok = all.filter(r => !r.error), bad = all.filter(r => r.error);
+  if(!ok.length){ alert('مفيش إذن مفهوم\n' + bad.map(r => r.text + ' ← ' + r.error).join('\n')); return; }
+  const show = ok.map(r => `${r.emp.name} | ${r.dateKey} | ${r.permType === 'hour' ? r.permHours + ' ساعة' : 'يوم كامل'}`);
+  if(!confirm('هيتسجل:\n' + show.join('\n') + (bad.length ? '\n\nمش هيتسجل:\n' + bad.map(r => r.text + ' ← ' + r.error).join('\n') : ''))) return;
+  const left = bad.map(r => r.text);
+  showLoader(true);
+  for(const r of ok){
+    try {
+      const old = DB.daily.find(d => d.branchId === bId && d.dateKey === r.dateKey && d.empId === r.emp.id);
+      const over = permBlock(r.emp.id, r.dateKey);
+      if(over){ left.push(r.text + ' (' + over + ')'); continue; }
+      const notes = old?.notes?.includes(r.text) ? old.notes : [old?.notes, r.text].filter(Boolean).join(' | ');
+      const data = { permType: r.permType, permKind: r.permKind, permHours: r.permHours, notes, updatedBy: currentUser.name, updatedAt: Date.now() };
+      if(old){ await fsUpd('daily', old.id, data); Object.assign(old, data); }
+      else {
+        const rec = await fsAdd('daily', { branchId: bId, dateKey: r.dateKey, empId: r.emp.id, shiftId: r.emp.shiftId || getBranch(bId)?.defaultShiftId || '', timeIn:'', timeOut:'', status:'present', confirmed:false, ...data });
+        if(!DB.daily.some(d => d.id === rec.id)) DB.daily.push(rec);
+      }
+    } catch(e){ left.push(r.text); console.error(e); }
+  }
+  UI.permText = left.join('\n');
+  showLoader(false); renderPage();
+  alert(left.length ? 'فيه سطور ما اتسجلتش، سيبتها في الخانة' : '✅ اتسجلت');
+}
 function renderDaily(){
   const isAdmin = !currentUser.branchId;
   const date = UI.dailyDate || today();
@@ -1103,12 +1161,13 @@ function renderDaily(){
 
       <div class="perm-row">
         <select class="f-ptype" onchange="saveCard('${e.id}');togglePermField('${e.id}')">
-          ${Object.keys(PERM).map(k => `<option value="${k}" ${permType === k ? 'selected' : ''}>${PERM[k]}</option>`).join('')}
+          ${Object.keys(PERM).map(k => `<option value="${k}" ${permKey(DB.daily.find(d => d.empId === e.id && d.dateKey === date && d.branchId === bId)) === k ? 'selected' : ''}>${PERM[k]}</option>`).join('')}
         </select>
         <input type="number" class="f-phours" min="0" max="24" step="0.5" value="${permHours}" placeholder="ساعات" onchange="saveCard('${e.id}')" style="${permType === 'hour' ? '' : 'display:none'}">
       </div>
 
-      <input type="text" class="f-notes" value="${esc(notes)}" placeholder="📝 ملاحظات (اختياري)" onchange="saveCard('${e.id}')">
+      <small class="muted">أذونات الشهر: ${DB.daily.filter(d => d.empId === e.id && d.dateKey.slice(0,7) === date.slice(0,7) && d.permType && d.permType !== 'none').length} من ${PERM_LIMIT}</small>
+      <input type="text" class="f-notes" value="${esc(notes)}" placeholder="📝 ملاحظات (سبب الإذن إجباري)" onchange="saveCard('${e.id}')">
     </div>`;
   }).join('');
 
@@ -1177,8 +1236,10 @@ function togglePermField(empId){
   if(!card) return;
   const val = card.querySelector('.f-ptype').value;
   const inp = card.querySelector('.f-phours');
-  inp.style.display = val === 'hour' ? '' : 'none';
-  if(val !== 'hour') inp.value = '';
+  const hr = val.startsWith('hour');
+  inp.style.display = hr ? '' : 'none';
+  if(!hr) inp.value = '';
+  else if(!inp.value){ inp.value = 1; saveCard(empId); }
 }
 
 function saveCard(empId){
@@ -1194,9 +1255,10 @@ function saveCard(empId){
   card.classList.remove('saved');
   clearTimeout(card.__t);
   card.__t = setTimeout(async () => {
-    await persistCard(card, empId);
+    const err = await persistCard(card, empId);
     card.classList.remove('saving');
-    card.classList.add('saved');
+    if(!err) card.classList.add('saved');
+    if(indicator && err){ indicator.textContent = '⚠️ ' + err; return; }
     if(indicator){
       indicator.textContent = '✓ محفوظ';
       indicator.className = 'save-indicator saved';
@@ -1204,7 +1266,19 @@ function saveCard(empId){
   }, 500);
 }
 
+const PERM_LIMIT = 3;
+const permCount = (empId, dateKey) => DB.daily.filter(d => d.empId === empId && d.dateKey !== dateKey && d.dateKey.slice(0,7) === dateKey.slice(0,7) && d.permType && d.permType !== 'none').length;
+function permBlock(empId, dateKey){
+  const old = DB.daily.find(d => d.empId === empId && d.dateKey === dateKey);
+  if(can('perm_extra') || (old?.permType && old.permType !== 'none') || permCount(empId, dateKey) < PERM_LIMIT) return null;
+  return 'خلص ' + PERM_LIMIT + ' أذونات الشهر';
+}
 function validateCardData(data){
+  if(data.permType !== 'none'){
+    const over = permBlock(data.empId, data.dateKey);
+    if(over) return over;
+    if(!data.notes) return 'اكتب سبب الإذن';
+  }
   if(data.timeIn && data.timeOut){
     if(data.timeIn === data.timeOut) return 'وقت الدخول والخروج متساويان';
   }
@@ -1226,7 +1300,8 @@ function cardDataFromEl(card, bId, date){
     timeIn: card.querySelector('.f-in')?.value || '',
     timeOut: card.querySelector('.f-out')?.value || '',
     status,
-    permType: card.querySelector('.f-ptype').value,
+    permType: card.querySelector('.f-ptype').value.split(':')[0],
+    permKind: card.querySelector('.f-ptype').value.split(':')[1] || '',
     permHours: num(card.querySelector('.f-phours').value),
     notes: card.querySelector('.f-notes').value.trim(),
     confirmed: card.dataset.marked === '1' || DB.daily.some(d => d.empId === empId && d.dateKey === date && d.confirmed === true),
@@ -1247,7 +1322,7 @@ async function persistCard(card, empId){
   const date = card.dataset.date;
   const data = cardDataFromEl(card, bId, date);
   const err = validateCardData(data);
-  if(err){ console.warn('validation:', err); return; }
+  if(err){ console.warn('validation:', err); return err; }
   const emp = DB.employees.find(e => e.id === empId);
   const isEmpty = isCardEmpty(data, emp, bId);
   const existing = DB.daily.find(d => d.branchId === bId && d.dateKey === date && d.empId === empId);
@@ -1335,13 +1410,13 @@ async function saveAll(bId, date){
     const oldMap = {};
     old.forEach(d => { oldMap[d.empId] = d; });
     const allEmps = DB.employees.filter(e => e.branchId === bId && e.active !== false);
-    const newRecords = [];
+    const newRecords = [], skipped = [];
     allEmps.forEach(emp => {
       const card = document.querySelector(`.emp-card[data-empid="${emp.id}"]`);
       if(card){
         const data = cardDataFromEl(card, bId, date);
         const err = validateCardData(data);
-        if(err){ console.warn('skip:', err); return; }
+        if(err){ skipped.push(emp.name + ': ' + err); if(oldMap[emp.id]) newRecords.push(oldMap[emp.id]); return; }
         if(isCardEmpty(data, emp, bId)) return;
         newRecords.push(data);
       } else if(oldMap[emp.id]){
@@ -1375,6 +1450,7 @@ async function saveAll(bId, date){
     writeLog('حفظ الكل', 'daily', { dateKey: date }, branchName(bId));
     await loadAll();
     renderPage();
+    if(skipped.length) alert('ما اتحفظش تعديل:\n' + skipped.join('\n'));
   } catch(e){ alert('خطأ في الحفظ: ' + e.message); }
   finally { showLoader(false); }
 }
@@ -1390,9 +1466,6 @@ async function copyFromYesterday(bId, date){
     const card = document.querySelector(`.emp-card[data-empid="${p.empId}"]`);
     if(!card) continue;
     if(p.shiftId) card.querySelector('.f-shift').value = p.shiftId;
-    if(p.permType) card.querySelector('.f-ptype').value = p.permType;
-    if(p.permHours) card.querySelector('.f-phours').value = p.permHours;
-    if(p.notes) card.querySelector('.f-notes').value = p.notes;
     if(p.status){
       card.querySelectorAll('.status-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.status === p.status);
@@ -3500,11 +3573,12 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   let lateRaw = Math.max(0, diff);
   if(lateRaw <= (sh.graceMins||0)) lateRaw = 0;
   else if(calcVal('lateMode', emp, bId) === 'excess') lateRaw -= (sh.graceMins||0);
-  const requiredMins = Math.max(0, shiftMins - excusedMins);
+  // الإذن بيغطي النقص الفعلي بس، ومبيعملش إضافي
+  const requiredMins = Math.max(0, shiftMins - excusedMins, Math.min(workMins, shiftMins));
   let overtime = workMins - requiredMins;
   if(!calcOn('calcOvertime', emp, bId)) overtime = Math.min(0, overtime);
   if(overtime > 0 && overtime < +calcVal('otMin', emp, bId)) overtime = 0;
-  const netLate = !calcOn('calcLate', emp, bId) ? 0 : Math.max(0, lateRaw - (permType === 'hour' ? Math.round(permHours*60) : 0));
+  const netLate = !calcOn('calcLate', emp, bId) ? 0 : Math.max(0, lateRaw - (permType === 'hour' && !['early','mid'].includes(dailyRec?.permKind) ? Math.round(permHours*60) : 0));
   let statusLabel = 'منتظم';
   if(netLate > 0) statusLabel = 'تأخير';
   else if(overtime < -1) statusLabel = 'عجز';
@@ -4145,9 +4219,9 @@ function compareDayFull(emp, dateKey, dailyRec, punches){
     r.branchPermHours = num(dailyRec.permHours);
     r.branchNotes = dailyRec.notes || '';
     if(r.branchPermType === 'hour' && r.branchPermHours > 0){
-      r.permInfo = `إذن ${r.branchPermHours} ساعة`;
+      r.permInfo = `${PERM[permKey(dailyRec)]} ${r.branchPermHours} ساعة`;
     } else if(r.branchPermType === 'day'){
-      r.permInfo = 'إذن يوم كامل';
+      r.permInfo = PERM[permKey(dailyRec)];
     }
     if(r.branchIn && r.branchOut){
       r.branchRawMins = calcPunchMins(r.branchIn, r.branchOut);
@@ -4185,6 +4259,10 @@ function compareDayFull(emp, dateKey, dailyRec, punches){
     } else {
       r.level = 'match';
     }
+    return r;
+  }
+  if(!r.hasPunch && r.branchPermType === 'day'){
+    r.issues.push('إذن يوم كامل');
     return r;
   }
   if(!r.hasPunch){
@@ -4850,7 +4928,7 @@ async function changeMaintenancePassword(){
 }
 
 const api = {
-  saveCalcRule, deleteCalcRule, loadLogs, setCalcOption, applyRole, editUser, saveUser, deleteUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
+  saveCalcRule, deleteCalcRule, loadLogs, setCalcOption, applyRole, editUser, saveUser, deleteUser, setPermText, savePerms, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
