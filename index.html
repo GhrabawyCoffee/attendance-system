@@ -3406,52 +3406,98 @@ function renderUploads(){
 }
 function setUpBranchFilter(v){ UI.upBranchFilter = v; renderPage(); }
 function setUpSearch(v){ UI.upSearch = v; renderPage(); const el = document.querySelector('.search-box input'); if(el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
+let UP = null;
 async function handleUpload(ev){
   const file = ev.target.files[0]; if(!file) return;
-  const bId = $('upBranch').value;
-  const replace = $('upReplace').value === '1';
-  if(!bId){ alert('اختر الفرع'); ev.target.value = ''; return; }
-  const reader = new FileReader();
-  reader.onload = async e => {
-    showLoader(true);
-    try {
-      const wb = XLSX.read(new Uint8Array(e.target.result), { type:'array', codepage:1256 });
-      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { raw:false });
-      const emps = DB.employees.filter(e => e.branchId === bId);
-      if(!emps.length){ alert('لا يوجد موظفين'); return; }
-      
-      const items = []; let matched = 0, skipped = 0;
-      rows.forEach(r => {
-        const code = String(r['No.'] ?? r['Code'] ?? r['ID'] ?? r['كود'] ?? r['الرقم'] ?? '').trim();
-        const name = String(r['Name'] ?? r['الاسم'] ?? '').trim();
-        const dtStr = r['Date/Time'] ?? r['DateTime'] ?? r['التاريخ'] ?? r['التاريخ والوقت'];
-        const status = String(r['Status'] ?? r['الحالة'] ?? '').trim();
-        if(!dtStr){ skipped++; return; }
-        const dt = parseDate(dtStr);
-        if(!dt){ skipped++; return; }
-        const dateKey = localKey(new Date(dt.getTime() - 5*3600000)); // قبل 5 الفجر = يوم الشغل السابق
-        let emp = null;
-        if(code){
-          emp = emps.find(e => norm(e.code) === norm(code) && norm(e.name) === norm(name)) ||
-                emps.find(e => norm(e.code) === norm(code));
-        }
-        if(!emp && name) emp = emps.find(e => norm(e.name) === norm(name));
-        if(!emp){ skipped++; return; }
-        matched++;
-        items.push({ branchId: bId, empId: emp.id, code: emp.code, name: emp.name, dateKey, timeMs: dt.getTime(), status });
-      });
-      const dates = new Set(items.map(i => localKey(new Date(i.timeMs))));
-      if(replace && items.length) await fsBatchDel('punches', p => p.branchId === bId && dates.has(localKey(new Date(p.timeMs))));
-      if(items.length) await fsBatchAdd('punches', items);
-      await fsUpd('branches', bId, { lastUpload: Date.now() });
-      await loadAll();
-      $('uploadResult').innerHTML = `
-        <div class="alert alert-success">تم الاستيراد — ${matched} سجل مرتبط${skipped ? ` | ${skipped} غير مرتبط` : ''}</div>
-        <button class="btn btn-primary mt-3" onclick="navigateTo('reports')">الانتقال للتقارير</button>`;
-    } catch(err){ alert(err.message); }
-    finally { showLoader(false); ev.target.value = ''; }
+  const bId = $('upBranch').value, replace = $('upReplace').value === '1';
+  ev.target.value = '';
+  if(!bId){ alert('اختر الفرع'); return; }
+  showLoader(true);
+  try {
+    const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type:'array', codepage:1256 });
+    const people = new Map(); let badRows = 0, minDate = '';
+    XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { raw:false }).forEach(r => {
+      const code = String(r['No.'] ?? r['Code'] ?? r['ID'] ?? r['كود'] ?? r['الرقم'] ?? '').trim();
+      const name = String(r['Name'] ?? r['الاسم'] ?? '').trim();
+      const dtStr = r['Date/Time'] ?? r['DateTime'] ?? r['التاريخ'] ?? r['التاريخ والوقت'];
+      const dt = dtStr ? parseDate(dtStr) : null;
+      if(!dt || !(code || name)){ badRows++; return; }
+      const dateKey = localKey(new Date(dt.getTime() - 5*3600000)); // قبل 5 الفجر = يوم الشغل السابق
+      if(!minDate || dateKey < minDate) minDate = dateKey;
+      const key = code ? norm(code) : 'n:' + norm(name);
+      if(!people.has(key)) people.set(key, { code, name, punches:[] });
+      people.get(key).punches.push({ dateKey, timeMs: dt.getTime(), status: String(r['Status'] ?? r['الحالة'] ?? '').trim() });
+    });
+    if(!people.size){ alert('مفيش ولا سطر مقروء في الملف'); return; }
+    await ensureSince(minDate);
+    const list = [...people.values()].map(p => {
+      const same = DB.employees.filter(e => p.code ? norm(e.code) === norm(p.code) : e.branchId === bId && norm(e.name) === norm(p.name));
+      const emp = same.find(e => e.branchId === bId && e.active !== false) || same.find(e => e.active !== false) || same[0];
+      const kind = !emp ? 'new' : emp.active === false ? 'off' : emp.branchId === bId ? 'here' : 'other';
+      return { ...p, emp, kind };
+    });
+    UP = { bId, replace, list, badRows };
+    previewUpload();
+  } catch(err){ alert('خطأ في قراءة الملف: ' + err.message); }
+  finally { showLoader(false); }
+}
+function previewUpload(){
+  const { bId, replace, list, badRows } = UP;
+  const count = k => list.filter(p => p.kind === k).length;
+  const section = (kind, title, note, checked, disabled) => {
+    const rows = list.map((p, i) => [p, i]).filter(([p]) => p.kind === kind);
+    if(!rows.length) return '';
+    return `<div style="margin-top:12px"><b>${title} (${rows.length})</b><div class="muted">${note}</div>${rows.map(([p, i]) =>
+      `<label style="display:block;padding:4px 0"><input type="checkbox" class="upPick" value="${i}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}> ${esc(p.name)} #${esc(p.code)} (${p.punches.length} بصمة)${kind === 'other' ? ' — في ' + esc(branchName(p.emp.branchId)) : ''}${p.emp && p.name && !norm(p.emp.name).startsWith(norm(p.name)) ? ` <span style="color:var(--danger)">الاسم في النظام: ${esc(p.emp.name)}</span>` : ''}</label>`).join('')}</div>`;
   };
-  reader.readAsArrayBuffer(file);
+  showModal(`<div class="modal-header">مراجعة ملف البصمة قبل الرفع</div>
+    <div class="alert alert-info">الفرع: ${esc(branchName(bId))}. مفيش حاجة اتحفظت لحد دلوقتي.${replace ? ' الرفع «استبدال»: بصمات الموظفين المختارين في أيام الملف هتتمسح وتترفع من جديد.' : ''}${badRows ? ` فيه ${badRows} سطر مش مقروء وهيتساب.` : ''}</div>
+    <div style="max-height:50vh;overflow:auto">
+    ${section('new', 'موظفين جداد هيتضافوا', can('emp_edit') ? 'شيل الصح من اللي مش عايز تضيفه.' : 'معندكش صلاحية إضافة موظفين.', can('emp_edit'), !can('emp_edit'))}
+    ${section('other', 'موجودين في فرع تاني', 'علّم على اللي عايز تنقله للفرع ده. من غير صح مش هترفع بصماته.', false, !can('emp_edit'))}
+    ${section('off', 'موقوفين أو خدمتهم منتهية', 'علّم لو عايز ترفع بصماتهم برضه.', false)}
+    ${section('here', 'موجودين في الفرع', 'هترفع بصماتهم بس.', true)}
+    </div>
+    <p class="muted">جديد ${count('new')}، موجود ${count('here')}، فرع تاني ${count('other')}، موقوف ${count('off')}</p>
+    <div class="modal-actions"><button class="btn btn-primary" onclick="confirmUpload()">كمّل الرفع</button>
+    <button class="btn btn-outline" onclick="closeModal()">وقّف</button></div>`);
+}
+async function confirmUpload(){
+  if(!UP) return;
+  const { bId, replace, list } = UP;
+  const picked = [...document.querySelectorAll('.upPick:checked')].map(c => list[+c.value]);
+  if(!picked.length){ alert('مفيش موظفين مختارين'); return; }
+  UP = null; closeModal(); showLoader(true);
+  try {
+    const items = []; let added = 0, moved = 0, dup = 0;
+    for(const p of picked){
+      let id = p.emp?.id;
+      if(p.kind === 'new'){
+        id = (await fsAdd('employees', { branchId:bId, code:p.code, name:p.name || p.code, shiftId: getBranch(bId)?.defaultShiftId || '', active:true, createdAt: Date.now() })).id;
+        added++;
+      } else if(p.kind === 'other'){
+        const from = p.emp.branchId;
+        await fsUpd('employees', id, { branchId:bId, lastTransfer: today(), transferHistory: [...(p.emp.transferHistory || []), { from, fromName: branchName(from), to: bId, toName: branchName(bId), date: today(), reason:'رفع البصمة', by: currentUser.name, at: Date.now() }] });
+        moved++;
+      }
+      const seen = new Set(replace ? [] : DB.punches.filter(x => x.empId === id).map(x => x.timeMs));
+      p.punches.forEach(x => {
+        if(seen.has(x.timeMs)){ dup++; return; }
+        seen.add(x.timeMs);
+        items.push({ branchId:bId, empId:id, code: p.emp?.code || p.code, name: p.emp?.name || p.name, ...x });
+      });
+    }
+    if(replace && items.length){
+      const ids = new Set(items.map(i => i.empId)), dates = new Set(items.map(i => localKey(new Date(i.timeMs))));
+      await fsBatchDel('punches', x => x.branchId === bId && ids.has(x.empId) && dates.has(localKey(new Date(x.timeMs))));
+    }
+    if(items.length) await fsBatchAdd('punches', items);
+    await fsUpd('branches', bId, { lastUpload: Date.now() });
+    await loadAll();
+    renderPage();
+    alert(`✅ تم الرفع: ${items.length} بصمة، ${added} موظف جديد، ${moved} منقول، ${dup} بصمة مكررة اتسابت`);
+  } catch(e){ alert('❌ الرفع وقف: ' + e.message + '\nراجع الموظفين والبصمات قبل ما تعيد.'); }
+  finally { showLoader(false); }
 }
 
 // detectShift & calcDay & calcEmp
@@ -4940,7 +4986,7 @@ async function changeMaintenancePassword(){
 }
 
 const api = {
-  saveCalcRule, deleteCalcRule, loadLogs, setCalcOption, applyRole, editUser, saveUser, deleteUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
+  saveCalcRule, deleteCalcRule, loadLogs, setCalcOption, applyRole, editUser, saveUser, deleteUser, confirmUpload, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
