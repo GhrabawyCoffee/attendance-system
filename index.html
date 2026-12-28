@@ -454,7 +454,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const auth2 = getAuth(initializeApp(firebaseConfig, 'creator'));
 const toEmail = u => u.includes('@') ? u : u.toLowerCase() + '@attendance.local';
-const PERMS = { dash:'عرض الرئيسية', daily_view:'عرض التسجيل اليومي', daily_edit:'تسجيل وتعديل اليومي',
+const PERMS = { dash:'عرض الرئيسية', daily_view:'عرض التسجيل اليومي', daily_edit:'تسجيل وتعديل اليومي', autofill:'ملء تلقائي من البصمة', punch_read:'رؤية أوقات البصمة',
   hr_view:'عرض السلف والجزاءات', hr_edit:'إضافة وتعديل السلف', hr_del:'حذف السلف', upload:'رفع البصمة',
   reports_view:'التقارير وسجل الموظف', export:'تصدير وطباعة وإرسال', compare_view:'المقارنة',
   emp_view:'عرض الموظفين', emp_edit:'إضافة وتعديل ونقل الموظفين', emp_del:'حذف الموظفين',
@@ -464,6 +464,7 @@ const can = p => isAdm() || (p !== 'admin' && !!currentUser?.perms?.[p]);
 const FN = {};
 const need = (p, names) => names.split(' ').forEach(n => FN[n] = p);
 need('daily_edit','saveCard setStatus saveAll markAllPresent copyFromYesterday autoFillFromPunches');
+need('autofill','autoFillFromPunches');
 need('hr_edit','openHrModal saveHrTransaction editHrTransaction');
 need('hr_del','deleteHrTransaction');
 need('upload','handleUpload');
@@ -493,7 +494,8 @@ const colRef = n => currentUser?.branchId && SCOPED.includes(n)
   ? query(collection(db, n), where('branchId','==', currentUser.branchId)) : collection(db, n);
 const startKey = () => { const d = new Date(); return localKey(new Date(d.getFullYear(), d.getMonth()-1, 1)); };
 const dated = n => DB.since && (n === 'daily' || n === 'punches') ? query(colRef(n), where('dateKey','>=', DB.since)) : colRef(n);
-const fsDated = async n => (await getDocs(dated(n))).docs.map(d => ({ id: d.id, ...d.data() }));
+const seePunch = () => ['punch_read','upload','compare_view','autofill','emp_del'].some(can);
+const fsDated = async n => n === 'punches' && !seePunch() ? [] : (await getDocs(dated(n))).docs.map(d => ({ id: d.id, ...d.data() }));
 async function ensureSince(from){
   if(!DB.since || (from && from >= DB.since)) return;
   showLoader(true);
@@ -732,7 +734,7 @@ async function loadAll(){
 function startLive(){
   unsubs.forEach(u => { try{ u(); }catch(e){} });
   unsubs = [];
-  ['daily','punches','employees','shifts','branches','holidays','hr'].forEach(col => {
+  ['daily','punches','employees','shifts','branches','holidays','hr'].filter(c => c !== 'punches' || seePunch()).forEach(col => {
     unsubs.push(onSnapshot(dated(col), snap => {
       DB[col] = mine(col, snap.docs.map(d => ({ id: d.id, ...d.data() })));
       if(currentUser && !['reports','employee','compare'].includes(activePage)) refreshPage();
@@ -1706,7 +1708,7 @@ function buildDailyWhatsAppText(bId, date){
   const lines = [];
   emps.forEach(e => {
     const rec = dailyMap[e.id] || null;
-    const punches = punchMap[e.id] || [];
+    const punches = seePunch() ? (punchMap[e.id] || []) : [];
     const day = calcDay(e, date, rec, punches, bId);
     if(day.status === 'غياب') absent++;
     else if(day.status === 'أجازة') leave++;
@@ -2615,7 +2617,7 @@ function submitAddBranch(){}
 const ROLES = {
   'مدير فرع':'daily_view daily_edit hr_view hr_edit reports_view export',
   'مسجل حضور':'daily_view daily_edit',
-  'موارد بشرية':'daily_view hr_view hr_edit hr_del emp_view emp_edit reports_view export holidays',
+  'موارد بشرية':'daily_view hr_view hr_edit hr_del emp_view emp_edit reports_view export holidays punch_read',
   'محاسب':'hr_view reports_view compare_view export',
   'مسؤول البصمة':'upload reports_view compare_view',
   'مشاهدة فقط':'dash daily_view hr_view reports_view compare_view emp_view'
