@@ -430,7 +430,7 @@ tbody tr:last-child td{border-bottom:none}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   getFirestore, collection, doc, getDocs,
-  addDoc, updateDoc, deleteDoc, writeBatch, onSnapshot
+  addDoc, getDoc, setDoc, query, where, updateDoc, deleteDoc, writeBatch, onSnapshot
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -442,7 +442,48 @@ const firebaseConfig = {
   appId: "1:241577979833:web:af35ec638772254e95d068"
 };
 
+import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+
 const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const auth2 = getAuth(initializeApp(firebaseConfig, 'creator'));
+const toEmail = u => u.includes('@') ? u : u.toLowerCase() + '@attendance.local';
+const PERMS = { dash:'عرض الرئيسية', daily_view:'عرض التسجيل اليومي', daily_edit:'تسجيل وتعديل اليومي',
+  hr_view:'عرض السلف والجزاءات', hr_edit:'إضافة وتعديل السلف', hr_del:'حذف السلف', upload:'رفع البصمة',
+  reports_view:'التقارير وسجل الموظف', export:'تصدير وطباعة وإرسال', compare_view:'المقارنة',
+  emp_view:'عرض الموظفين', emp_edit:'إضافة وتعديل ونقل الموظفين', emp_del:'حذف الموظفين',
+  org:'إدارة الفروع والشفتات', company:'الإجازات وهوية الشركة' };
+const isAdm = () => currentUser?.role === 'admin';
+const can = p => isAdm() || (p !== 'admin' && !!currentUser?.perms?.[p]);
+const FN = {};
+const need = (p, names) => names.split(' ').forEach(n => FN[n] = p);
+need('daily_edit','saveCard setStatus saveAll markAllPresent copyFromYesterday autoFillFromPunches');
+need('hr_edit','openHrModal saveHrTransaction editHrTransaction');
+need('hr_del','deleteHrTransaction');
+need('upload','handleUpload');
+need('export','exportReport exportComparison printComparison shareDailyWhatsApp shareReportWhatsApp shareEmployeeWhatsApp shareCompareWhatsApp');
+need('emp_edit','addEmp setEmpShift importEmployees transferEmp confirmTransfer deactivateEmp confirmDeactivate reactivateEmp');
+need('emp_del','deleteEmp');
+need('org','openAddBranchModal setDefaultShift editBranchWhatsApp addShift deleteShift');
+need('company','addHoliday deleteHoliday saveCompanyIdentity uploadLogo removeLogo');
+need('admin','deleteBranch editBranchPass executeReset backupSystem restoreSystem toggleMaintenance changeMaintenancePassword saveCompareTolerance');
+const allowed = n => !FN[n] || can(FN[n]);
+function applyPerms(){
+  if(!currentUser) return;
+  document.querySelectorAll('[onclick],[onchange]').forEach(el => {
+    const a = el.getAttribute('onclick') || el.getAttribute('onchange') || '';
+    const n = (a.match(/^\s*([A-Za-z]+)\(/) || [])[1];
+    if(n === 'editBranchPass') el.style.display = 'none';
+    else if(!allowed(n)){ if(['INPUT','SELECT'].includes(el.tagName)) el.disabled = true; else el.style.display = 'none'; }
+  });
+  if(!can('upload')) document.querySelectorAll('.upload-zone').forEach(e => { if(activePage === 'uploads') e.style.display = 'none'; });
+}
+new MutationObserver(applyPerms).observe(document.body, { childList:true, subtree:true });
+const SCOPED = ['employees','punches','daily','hr'];
+const colRef = n => currentUser?.branchId && SCOPED.includes(n)
+  ? query(collection(db, n), where('branchId','==', currentUser.branchId)) : collection(db, n);
+const mine = (n, list) => n === 'branches' && currentUser?.branchId ? list.filter(b => b.id === currentUser.branchId) : list;
 const db = getFirestore(app);
 
 const DB = { branches:[], users:[], shifts:[], employees:[], punches:[], daily:[], holidays:[], hr:[], settings:{}, settingsId:null };
@@ -554,7 +595,7 @@ async function verifyPass(pass, stored){
   return (await hashOld(pass)) === stored;
 }
 async function fsAll(n){
-  const s = await getDocs(collection(db, n));
+  const s = await getDocs(colRef(n));
   return s.docs.map(d => ({ id: d.id, ...d.data() }));
 }
 async function fsAdd(n, data){
@@ -564,7 +605,7 @@ async function fsAdd(n, data){
 async function fsUpd(n, id, data){ await updateDoc(doc(db, n, id), data); }
 async function fsDel(n, id){ await deleteDoc(doc(db, n, id)); }
 async function fsBatchDel(n, fn){
-  const s = await getDocs(collection(db, n));
+  const s = await getDocs(colRef(n));
   const b = writeBatch(db);
   let c = 0;
   s.docs.forEach(d => { if(fn({id:d.id, ...d.data()})){ b.delete(d.ref); c++; } });
@@ -634,11 +675,12 @@ async function loadAll(){
   showLoader(true);
   try {
     const [b, u, s, e, p, d, h, hr, st] = await Promise.all([
-      fsAll('branches'), fsAll('users'), fsAll('shifts'),
+      fsAll('branches'), isAdm() ? fsAll('users') : [], fsAll('shifts'),
       fsAll('employees'), fsAll('punches'), fsAll('daily'),
       fsAll('holidays'), fsAll('hr'), fsAll('settings')
     ]);
-    Object.assign(DB, { branches:b, users:u, shifts:s, employees:e, punches:p, daily:d, holidays:h, hr });
+    DB.profiles = isAdm() ? await fsAll('profiles') : [];
+    Object.assign(DB, { branches:mine('branches', b), users:u, shifts:s, employees:e, punches:p, daily:d, holidays:h, hr });
     DB.settings = st.length ? st[0] : {};
     DB.settingsId = st.length ? st[0].id : null;
   } finally {
@@ -648,9 +690,9 @@ async function loadAll(){
 function startLive(){
   unsubs.forEach(u => { try{ u(); }catch(e){} });
   unsubs = [];
-  ['daily','punches','employees','shifts','branches','users','holidays','hr'].forEach(col => {
-    unsubs.push(onSnapshot(collection(db, col), snap => {
-      DB[col] = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  ['daily','punches','employees','shifts','branches','holidays','hr'].forEach(col => {
+    unsubs.push(onSnapshot(colRef(col), snap => {
+      DB[col] = mine(col, snap.docs.map(d => ({ id: d.id, ...d.data() })));
       if(currentUser && !['reports','employee','compare'].includes(activePage)) refreshPage();
     }, err => { console.error('onSnapshot error for', col, err); }));
   });
@@ -674,125 +716,57 @@ const getDefaultShift = bId => {
 const isHoliday = dateKey => DB.holidays.some(h => h.date === dateKey);
 const getHoliday = dateKey => DB.holidays.find(h => h.date === dateKey);
 
-async function checkSetup(){
+function showLogin(msg){
+  $('loginPage').style.display = 'flex'; $('app').style.display = 'none';
+  $('loginErr').textContent = msg || ''; $('loginErr').style.display = msg ? 'block' : 'none';
+}
+async function startSession(uid){
   showLoader(true);
-  const err = $('loginErr');
-  err.style.display = 'none';
   try {
-    const users = await fsAll('users');
-    const setup = users.length === 0;
-    window.__setup = setup;
-    $('loginTitle').textContent = setup ? 'إنشاء حساب المدير' : 'نظام الحضور';
-    $('loginSub').textContent = setup ? 'أدخل بيانات حساب المدير الرئيسي' : 'تسجيل الدخول';
-    $('loginNameWrap').style.display = setup ? 'block' : 'none';
-    $('loginBtn').textContent = setup ? 'إنشاء الحساب' : 'دخول';
-    $('loginHint').textContent = setup ? '' : 'يرجى التواصل مع الإدارة للحصول على بيانات الدخول';
-    $('loginBtn').disabled = false;
-    $('loginPage').style.display = 'flex';
-    $('app').style.display = 'none';
-  } catch(e){
-    console.error('checkSetup failed:', e);
-    $('loginPage').style.display = 'flex';
-    $('app').style.display = 'none';
-    err.innerHTML = '⚠️ فشل الاتصال بقاعدة البيانات<br><span style="font-size:11.5px;font-weight:400">' + esc(e?.message || e) + '</span>';
-    err.style.display = 'block';
-    $('loginBtn').disabled = false;
-    $('loginHint').textContent = 'افتح Console (F12) للتفاصيل';
-  } finally { showLoader(false); }
+    const snap = await getDoc(doc(db, 'profiles', uid));
+    const p = snap.exists() ? snap.data() : null;
+    if(!p || p.active === false){ await signOut(auth); showLogin('الحساب غير مفعّل'); return; }
+    currentUser = { id: uid, ...p, branchId: p.role === 'admin' ? '' : (p.branchId || '') };
+    await loadAll();
+    if(DB.settings.maintenance && !isAdm()){ currentUser = null; await signOut(auth); showLogin('🔧 النظام تحت الصيانة'); return; }
+    enterApp();
+  } catch(e){ showLogin('⚠️ خطأ: ' + e.message); }
+  finally { showLoader(false); }
 }
 async function doLogin(){
-  const u = $('loginUser').value.trim();
-  const p = $('loginPass').value;
-  const err = $('loginErr');
-  err.style.display = 'none';
-  if(!u || !p){ err.textContent = 'أدخل اسم المستخدم وكلمة المرور'; err.style.display='block'; return; }
+  const u = $('loginUser').value.trim(), p = $('loginPass').value;
+  if(!u || !p){ showLogin('أدخل اسم المستخدم وكلمة المرور'); return; }
   showLoader(true);
-  try {
-    if(window.__setup){
-      const name = $('loginName').value.trim() || u;
-      const user = await fsAdd('users', {
-        username: u, passwordHash: await hashNew(p),
-        role: 'admin', name, branchId: null, createdAt: Date.now()
-      });
-      currentUser = user;
-      sessionStorage.setItem('uid', user.id);
-      await loadAll();
-      enterApp();
-      return;
-    }
-    const users = await fsAll('users');
-    const candidate = users.find(x => x.username.toLowerCase() === u.toLowerCase());
-    if(!candidate){ err.textContent = 'بيانات الدخول غير صحيحة'; err.style.display = 'block'; return; }
-    const ok = await verifyPass(p, candidate.passwordHash);
-    if(!ok){ err.textContent = 'بيانات الدخول غير صحيحة'; err.style.display = 'block'; return; }
-
-    if(!candidate.passwordHash.startsWith('pbkdf2:')){
-      try {
-        const newHash = await hashNew(p);
-        await fsUpd('users', candidate.id, { passwordHash: newHash, upgradedAt: Date.now() });
-        candidate.passwordHash = newHash;
-      } catch(e){ console.warn('hash upgrade failed', e); }
-    }
-
-    const stArr = await fsAll('settings');
-    const st = stArr.length ? stArr[0] : {};
-    if(st.maintenance && candidate.role !== 'admin'){
-      err.innerHTML = '🔧 <b>النظام تحت الصيانة حالياً</b><br><span style="font-size:12px;font-weight:400">يرجى المحاولة لاحقاً</span>';
-      err.style.display = 'block';
-      return;
-    }
-
-    currentUser = candidate;
-    sessionStorage.setItem('uid', candidate.id);
-    await loadAll();
-    enterApp();
-  } catch(e){
-    err.textContent = '⚠️ خطأ: ' + (e?.message || e);
-    err.style.display = 'block';
-  } finally { showLoader(false); }
+  try { const c = await signInWithEmailAndPassword(auth, toEmail(u), p); await startSession(c.user.uid); }
+  catch(e){ showLogin('بيانات الدخول غير صحيحة أو لا يوجد اتصال'); }
+  finally { showLoader(false); }
 }
-function doLogout(){
-  stopLive();
-  currentUser = null;
-  sessionStorage.removeItem('uid');
-  $('app').style.display = 'none';
-  $('loginPage').style.display = 'flex';
-  $('loginPass').value = '';
-  checkSetup();
-}
+async function doLogout(){ stopLive(); await signOut(auth); location.reload(); }
 function enterApp(){
   $('loginPage').style.display = 'none';
   $('app').style.display = 'grid';
-  const role = currentUser.role === 'admin' ? 'مدير النظام' : branchName(currentUser.branchId);
+  const role = isAdm() ? 'مدير النظام' : (currentUser.title || 'مستخدم');
   $('userName').textContent = currentUser.name;
   $('userRole').textContent = role;
   $('userAvatar').textContent = (currentUser.name || 'م').charAt(0).toUpperCase();
   $('sidebarRole').textContent = role;
-  if(currentUser.role === 'admin'){
-    if(!['dashboard','daily','settings','uploads','reports','employee','compare'].includes(activePage)) activePage = 'dashboard';
-  } else {
-    if(!['daily','hr'].includes(activePage)) activePage = 'daily';
-  }
+  if(!pages().some(i => i.id === activePage)) activePage = pages()[0]?.id || '';
   startLive();
   buildNav();
   renderPage();
   updatePrintBranding();
 }
 function toggleSidebar(){ $('sidebar').classList.toggle('open'); }
+function pages(){
+  return [['dashboard','📊','الرئيسية','dash'],['daily','📅','التسجيل اليومي','daily_view'],['hr','💼','السلف والجزاءات','hr_view'],
+    ['settings','⚙️','الإعدادات',''],['uploads','📥','رفع البصمة','upload'],['reports','📈','التقارير','reports_view'],
+    ['employee','👤','سجل الموظف','reports_view'],['compare','🔍','المقارنة','compare_view']]
+    .filter(x => x[3] ? can(x[3]) : ['org','emp_view','company'].some(can))
+    .map(x => ({ id:x[0], icon:x[1], label:x[2] }));
+}
 function buildNav(){
-  const isAdmin = currentUser.role === 'admin';
-  const items = isAdmin ? [
-    { id:'dashboard', icon:'📊', label:'الرئيسية' },
-    { id:'daily', icon:'📅', label:'التسجيل اليومي' },
-    { id:'settings', icon:'⚙️', label:'الإعدادات' },
-    { id:'uploads', icon:'📥', label:'رفع البصمة' },
-    { id:'reports', icon:'📈', label:'التقارير' },
-    { id:'employee', icon:'👤', label:'سجل الموظف' },
-    { id:'compare', icon:'🔍', label:'المقارنة' }
-  ] : [
-    { id:'daily', icon:'📅', label:'التسجيل اليومي' },
-    { id:'hr', icon:'💼', label:'السلف والجزاءات' }
-  ];
+  const isAdmin = isAdm();
+  const items = pages();
   $('navMenu').innerHTML = `
     <div class="nav-group">
       <div class="nav-label">${isAdmin ? 'الإدارة' : 'الفرع'}</div>
@@ -839,7 +813,7 @@ function renderPage(){
       🔴 <b>النظام تحت الصيانة</b> — الفروع لا تستطيع تسجيل الدخول حالياً
     </div>`;
   }
-  $('mainContent').innerHTML = banner + (content[activePage]?.() || '');
+  $('mainContent').innerHTML = banner + (pages().some(i => i.id === activePage) ? content[activePage]() : '<div class="card">لا توجد صلاحيات لهذا الحساب</div>');
   updatePrintBranding(getCurrentPrintBranch());
 }
 
@@ -891,7 +865,7 @@ function renderDashboard(){
 function viewBranchToday(bId){ UI.dailyBranch = bId; navigateTo('daily'); }
 
 function renderDaily(){
-  const isAdmin = currentUser.role === 'admin';
+  const isAdmin = !currentUser.branchId;
   const date = UI.dailyDate || today();
   UI.dailyDate = date;
   if(!isAdmin) UI.dailyBranch = currentUser.branchId;
@@ -1345,7 +1319,7 @@ function fmtMinsAr(m){ return arNum(fmtMins(m)); }
 const NON_PRESENT = ['غياب','أجازة','مهمة','بصمة ناقصة','أجازة رسمية','راحة'];
 
 function renderHr(){
-  const isAdmin = currentUser.role === 'admin';
+  const isAdmin = !currentUser.branchId;
   const bId = isAdmin ? (UI.hrBranch || '') : currentUser.branchId;
   const from = UI.hrFrom || '';
   const to = UI.hrTo || '';
@@ -1518,7 +1492,7 @@ function setHrEmpFilter(v){ UI.hrEmpFilter = v; renderPage(); }
 function clearHrFilters(){ UI.hrFrom = ''; UI.hrTo = ''; UI.hrFilterType = 'all'; UI.hrEmpFilter = ''; renderPage(); }
 
 function openHrModal(editId){
-  const isAdmin = currentUser.role === 'admin';
+  const isAdmin = !currentUser.branchId;
   const bId = isAdmin ? (UI.hrBranch || '') : currentUser.branchId;
   if(!bId){ alert('اختر الفرع أولاً'); return; }
   const branchEmps = DB.employees.filter(e => e.branchId === bId).sort((a,b) => a.name.localeCompare(b.name,'ar'));
@@ -1604,7 +1578,7 @@ function onHrTypeChange(){
   }
 }
 async function saveHrTransaction(editId){
-  const isAdmin = currentUser.role === 'admin';
+  const isAdmin = !currentUser.branchId;
   const bId = isAdmin ? (UI.hrBranch || '') : currentUser.branchId;
   if(!bId){ alert('اختر الفرع'); return; }
   const empId = $('hrEmp').value;
@@ -1941,19 +1915,11 @@ function shareCompareWhatsApp(){
 
 // Settings
 function renderSettings(){
-  const isAdmin = currentUser.role === 'admin';
-  const tab = UI.settingsTab || 'branches';
-  const tabs = [
-    { id:'branches', label:'الفروع' },
-    { id:'shifts', label:'الشفتات' },
-    { id:'employees', label:'الموظفين' },
-    ...(isAdmin ? [
-      { id:'holidays', label:'🎉 الإجازات' },
-      { id:'branding', label:'🎨 هوية الشركة' },
-      { id:'compare', label:'⚖️ المقارنة' },
-      { id:'reset', label:'🗑️ تهيئة' }
-    ] : [])
-  ];
+  const isAdmin = isAdm();
+  const tabs = [['branches','الفروع','org'],['shifts','الشفتات','org'],['employees','الموظفين','emp_view'],
+    ['holidays','🎉 الإجازات','company'],['branding','🎨 هوية الشركة','company'],['compare','⚖️ المقارنة','admin'],
+    ['users','👥 المستخدمين','admin'],['reset','🗑️ تهيئة','admin']].filter(x => can(x[2])).map(x => ({ id:x[0], label:x[1] }));
+  const tab = tabs.some(t => t.id === UI.settingsTab) ? UI.settingsTab : tabs[0].id;
   return `<div class="card">
     <div class="card-header">
       <div><div class="card-title">الإعدادات</div><div class="card-subtitle">الفروع والموظفين والشفتات</div></div>
@@ -1969,6 +1935,7 @@ function renderSettings(){
       ${tab === 'branding' ? renderBrandingTab() : ''}
       ${tab === 'compare' ? renderCompareSettingsTab() : ''}
       ${tab === 'reset' ? renderResetTab() : ''}
+      ${tab === 'users' ? renderUsersTab() : ''}
     </div>
   </div>
   ${isAdmin ? renderSystemAdminCard() : ''}`;
@@ -2534,61 +2501,51 @@ function renderBranchesTab(){
       </div>
     `}`;
 }
-function openAddBranchModal(){
-  showModal(`
-    <div class="modal-header">➕ إضافة فرع جديد</div>
-    <div class="field" style="margin-bottom:12px">
-      <label>🏢 اسم الفرع *</label>
-      <input id="brName" placeholder="مثال: فرع القاهرة">
-    </div>
-    <div style="border-top:1px dashed var(--gray-200);margin:16px 0;padding-top:16px">
-      <div style="font-size:13px;font-weight:700;margin-bottom:12px">🔐 بيانات الدخول</div>
-      <div class="field" style="margin-bottom:12px">
-        <label>👤 اسم المستخدم *</label>
-        <input id="brUser" dir="ltr" style="text-align:left" placeholder="cairo1">
-      </div>
-      <div class="field" style="margin-bottom:12px">
-        <label>🔑 كلمة المرور *</label>
-        <input id="brPass" type="text" dir="ltr" style="text-align:left" placeholder="كلمة مرور قوية (٦ أحرف على الأقل)">
-      </div>
-      <div class="field" style="margin-bottom:12px">
-        <label>🧑 اسم المسؤول</label>
-        <input id="brMgr" placeholder="اتركه فارغ لاستخدام اسم الفرع">
-      </div>
-    </div>
-    <div style="border-top:1px dashed var(--gray-200);margin:16px 0;padding-top:16px">
-      <div style="font-size:13px;font-weight:700;margin-bottom:12px">📱 واتساب (اختياري)</div>
-      <div class="field">
-        <label>رقم الواتساب</label>
-        <input id="brWa" type="tel" dir="ltr" style="text-align:left" placeholder="201012345678">
-      </div>
-    </div>
-    <div class="modal-actions">
-      <button class="btn btn-primary" onclick="submitAddBranch()">✅ إضافة الفرع</button>
-      <button class="btn btn-outline" onclick="closeModal()">إلغاء</button>
-    </div>
-  `);
-  setTimeout(() => $('brName')?.focus(), 100);
+async function openAddBranchModal(){
+  const name = (prompt('اسم الفرع الجديد:') || '').trim();
+  if(!name) return;
+  await fsAdd('branches', { name, defaultShiftId:'', whatsapp:'', createdAt: Date.now() });
+  await loadAll(); renderPage();
 }
-async function submitAddBranch(){
-  const name = $('brName').value.trim();
-  const user = $('brUser').value.trim();
-  const pass = $('brPass').value.trim();
-  const mgr = $('brMgr').value.trim() || name;
-  const wa = $('brWa').value.trim().replace(/[^\d+]/g,'').replace(/^\+/,'');
-  if(!name || !user || !pass){ alert('❌ أكمل الحقول المطلوبة'); return; }
-  if(pass.length < 6){ alert('❌ كلمة المرور لازم ٦ أحرف على الأقل'); return; }
-  if(DB.users.some(u => u.username.toLowerCase() === user.toLowerCase())){
-    alert('❌ اسم المستخدم مستخدم بالفعل'); return;
-  }
+function submitAddBranch(){}
+function renderUsersTab(){
+  const e = DB.profiles.find(p => p.id === UI.editUser);
+  const rows = DB.profiles.map(p => `<tr><td>${esc(p.username)}</td><td>${esc(p.name)}</td><td>${esc(p.role === 'admin' ? 'أدمن' : p.title || '')}</td>
+    <td>${esc(p.branchId ? branchName(p.branchId) : 'كل الفروع')}</td><td>${p.active === false ? 'موقوف' : 'مفعّل'}</td>
+    <td>${p.role === 'admin' ? '' : `<button class="btn btn-outline btn-sm" onclick="editUser('${p.id}')">تعديل</button>`}</td></tr>`).join('');
+  return `<div class="table-wrap"><table><tr><th>اليوزر</th><th>الاسم</th><th>الوظيفة</th><th>الفرع</th><th>الحالة</th><th></th></tr>${rows}</table></div>
+  <div class="card mt-3"><b>${e ? 'تعديل ' + esc(e.username) : '➕ مستخدم جديد'}</b>
+    <div class="form-row mt-3">
+      <div class="field"><label>اسم المستخدم (حروف إنجليزي)</label><input id="uUser" value="${esc(e?.username)}" ${e ? 'disabled' : ''}></div>
+      ${e ? '' : '<div class="field"><label>كلمة المرور (6 على الأقل)</label><input id="uPass"></div>'}
+      <div class="field"><label>الاسم</label><input id="uName" value="${esc(e?.name)}"></div>
+      <div class="field"><label>الوظيفة</label><input id="uTitle" value="${esc(e?.title)}" placeholder="مدير فرع"></div>
+      <div class="field"><label>الفرع</label><select id="uBranch"><option value="">كل الفروع</option>${DB.branches.map(b => `<option value="${b.id}" ${e?.branchId === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:6px">
+      ${Object.entries(PERMS).map(([k,v]) => `<label><input type="checkbox" class="uPerm" value="${k}" ${e?.perms?.[k] ? 'checked' : ''}> ${v}</label>`).join('')}
+    </div>
+    ${e ? `<label class="mt-3" style="display:block"><input type="checkbox" id="uActive" ${e.active === false ? '' : 'checked'}> الحساب مفعّل</label>` : ''}
+    <div class="mt-3"><button class="btn btn-primary" onclick="saveUser()">💾 حفظ</button> <button class="btn btn-outline" onclick="editUser('')">جديد</button></div>
+  </div>`;
+}
+function editUser(id){ UI.editUser = id; renderPage(); }
+async function saveUser(){
+  if(!isAdm()) return;
+  const id = UI.editUser, username = $('uUser').value.trim().toLowerCase();
+  const perms = {}; document.querySelectorAll('.uPerm:checked').forEach(c => perms[c.value] = true);
+  if(perms.daily_edit) perms.daily_view = true;
+  if(perms.hr_edit || perms.hr_del) perms.hr_view = true;
+  if(perms.emp_edit || perms.emp_del) perms.emp_view = true;
+  const data = { username, name: $('uName').value.trim() || username, title: $('uTitle').value.trim(),
+    branchId: $('uBranch').value, perms, role:'user', active: id ? $('uActive').checked : true };
+  if(!id && (!/^[a-z0-9._-]+$/.test(username) || $('uPass').value.length < 6)){ alert('اليوزر حروف إنجليزي وأرقام، وكلمة المرور 6 على الأقل'); return; }
   showLoader(true);
   try {
-    const b = await fsAdd('branches', { name, defaultShiftId:'', whatsapp: wa, createdAt: Date.now() });
-    await fsAdd('users', { username: user, passwordHash: await hashNew(pass), role: 'branch', name: mgr, branchId: b.id, createdAt: Date.now() });
-    await loadAll();
-    closeModal();
-    alert(`✅ تم إضافة فرع "${name}" بنجاح`);
-    renderPage();
+    let uid = id;
+    if(!uid){ uid = (await createUserWithEmailAndPassword(auth2, toEmail(username), $('uPass').value)).user.uid; await signOut(auth2); }
+    await setDoc(doc(db, 'profiles', uid), data);
+    UI.editUser = ''; await loadAll(); renderPage(); alert('✅ تم الحفظ');
   } catch(e){ alert('❌ ' + e.message); }
   finally { showLoader(false); }
 }
@@ -4648,7 +4605,7 @@ async function changeMaintenancePassword(){
 }
 
 const api = {
-  doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
+  editUser, saveUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
@@ -4672,47 +4629,12 @@ const api = {
   setHrBranch, setHrFrom, setHrTo, setHrFilterType, setHrEmpFilter, clearHrFilters,
   openHrModal, onHrTypeChange, saveHrTransaction, editHrTransaction, deleteHrTransaction
 };
-Object.keys(api).forEach(k => { if(typeof api[k] === 'function') window[k] = api[k]; });
+Object.keys(api).forEach(k => { const f = api[k]; if(typeof f === 'function') window[k] = (...a) => allowed(k) ? f(...a) : alert('ليس لديك صلاحية'); });
 window.$ = $;
 
-(async function(){
-  showLoader(true);
-  try {
-    await checkSetup();
-    updatePrintBranding();
-    const uid = sessionStorage.getItem('uid');
-    if(uid){
-      const users = await fsAll('users');
-      const u = users.find(x => x.id === uid);
-      if(u){
-        const stArr = await fsAll('settings');
-        const st = stArr.length ? stArr[0] : {};
-        if(st.maintenance && u.role !== 'admin'){
-          sessionStorage.removeItem('uid');
-          $('loginPage').style.display = 'flex';
-          $('app').style.display = 'none';
-          const err = $('loginErr');
-          err.textContent = '🔧 النظام تحت الصيانة حالياً';
-          err.style.display = 'block';
-        } else {
-          currentUser = u; await loadAll(); enterApp();
-        }
-      }
-    }
-    ['loginUser','loginPass','loginName'].forEach(id => {
-      const el = $(id);
-      if(el) el.addEventListener('keydown', e => { if(e.key === 'Enter') doLogin(); });
-    });
-  } catch(e){
-    console.error('init failed:', e);
-    $('loginPage').style.display = 'flex';
-    $('app').style.display = 'none';
-    const err = $('loginErr');
-    err.textContent = '⚠️ خطأ في التهيئة: ' + (e?.message || e);
-    err.style.display = 'block';
-    $('loginHint').textContent = 'افتح Console (F12) للتفاصيل';
-  } finally { showLoader(false); }
-})();
+['loginUser','loginPass'].forEach(id => $(id).addEventListener('keydown', e => { if(e.key === 'Enter') doLogin(); }));
+$('loginSub').textContent = 'تسجيل الدخول';
+const stop = onAuthStateChanged(auth, u => { stop(); if(u) startSession(u.uid); });
 </script>
 <script type="module">
 // طباعة المقارنة: كل موظف في صفحة A4 واحدة
