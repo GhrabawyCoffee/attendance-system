@@ -371,6 +371,44 @@ tbody tr:last-child td{border-bottom:none}
 .t24{display:flex;direction:ltr;align-items:center;gap:4px}
 .t24 select{flex:1;min-width:0;padding:8px 4px;border:1.5px solid var(--gray-200);border-radius:8px;font-size:15px;font-weight:700;text-align:center;background:#fff}
 </style>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style id="design-v2">
+@media screen{
+:root{--primary:#0f766e;--primary-dark:#115e59;--primary-light:#d7f0ec;--ink:#12303a;--gray-50:#f3f6f7;--gray-100:#e9eef0;--gray-200:#dae2e5;--gray-500:#5d7079;--gray-900:#12303a;--shadow:0 1px 2px rgba(18,48,58,.07);--shadow-md:0 8px 22px rgba(18,48,58,.10)}
+body{font-family:'IBM Plex Sans Arabic','Segoe UI',Tahoma,sans-serif;font-variant-numeric:tabular-nums}
+.login-page{background:var(--ink)}
+.login-page::before{display:none}
+.login-card{border-radius:14px;border-top:5px solid var(--primary)}
+.login-btn{background:var(--primary)}
+.sidebar{background:var(--ink);border:0}
+.sidebar-brand,.sidebar-footer{border-color:rgba(255,255,255,.12)}
+.sidebar-brand h1{color:#fff}
+.sidebar-brand p,.nav-label,.sidebar-footer{color:#9fb8bf}
+.nav-label{text-transform:none;letter-spacing:0;font-size:11.5px}
+.nav-item{color:#dbe7ea}
+.nav-item:hover{background:rgba(255,255,255,.08)}
+.nav-item.active{background:#fff;color:var(--ink)}
+.header-title{font-weight:700;font-size:18px}
+.user-avatar{background:var(--primary)}
+.card{border-radius:12px;box-shadow:var(--shadow)}
+.btn{border-radius:8px;font-weight:600}
+.btn-primary{background:var(--primary)}
+.btn-primary:hover{background:var(--primary-dark)}
+.stat{border-radius:10px;border:1px solid var(--gray-200);display:grid;grid-template-columns:auto 1fr;column-gap:12px;align-items:center}
+.stat:hover{transform:none}
+.stat-icon{grid-row:span 2;margin:0}
+.stat-value{font-weight:700}
+.emp-card{border-radius:12px;border-width:1px;border-inline-start:5px solid var(--gray-300);box-shadow:var(--shadow)}
+.emp-card:hover{box-shadow:var(--shadow-md)}
+.emp-card:has(.status-btn.active[data-status="present"]){border-inline-start-color:#10b981}
+.emp-card.status-absent{border-inline-start-color:#ef4444}
+.emp-card.status-leave{border-inline-start-color:#2563eb}
+.emp-card.status-mission{border-inline-start-color:#9333ea}
+table thead th{position:sticky;top:0;background:var(--gray-100);color:var(--ink);z-index:1}
+tbody tr:hover td{background:rgba(15,118,110,.05)}
+input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+}
+</style>
 </head>
 <body>
 
@@ -2645,7 +2683,7 @@ function renderUsersTab(){
   const e = DB.profiles.find(p => p.id === UI.editUser);
   const rows = DB.profiles.map(p => `<tr><td>${esc(p.username)}</td><td>${esc(p.name)}</td><td>${esc(p.role === 'admin' ? 'أدمن' : p.title || '')}</td>
     <td>${esc(p.branchId ? branchName(p.branchId) : 'كل الفروع')}</td><td>${p.active === false ? 'موقوف' : 'مفعّل'}</td>
-    <td>${p.id === currentUser.id ? '' : `<button class="btn btn-outline btn-sm" onclick="editUser('${p.id}')">تعديل</button>`}</td></tr>`).join('');
+    <td>${p.id === currentUser.id ? '' : `<button class="btn btn-outline btn-sm" onclick="editUser('${p.id}')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="deleteUser('${p.id}')">حذف</button>`}</td></tr>`).join('');
   return `<div class="table-wrap"><table><tr><th>اليوزر</th><th>الاسم</th><th>الوظيفة</th><th>الفرع</th><th>الحالة</th><th></th></tr>${rows}</table></div>
   <div class="card mt-3"><b>${e ? 'تعديل ' + esc(e.username) : '➕ مستخدم جديد'}</b>
     <div class="form-row mt-3">
@@ -2665,6 +2703,18 @@ function renderUsersTab(){
   </div>`;
 }
 function editUser(id){ UI.editUser = id; renderPage(); }
+async function deleteUser(id){
+  if(!isAdm() || id === currentUser.id) return;
+  const p = DB.profiles.find(x => x.id === id);
+  if(!p || !confirm('حذف المستخدم «' + p.username + '»؟ مش هيقدر يدخل النظام تاني.')) return;
+  showLoader(true);
+  try {
+    await deleteDoc(doc(db, 'profiles', id));
+    writeLog('حذف', 'profiles', p);
+    UI.editUser = ''; await loadAll(); renderPage();
+  } catch(e){ alert('❌ ' + e.message); }
+  finally { showLoader(false); }
+}
 async function saveUser(){
   if(!isAdm()) return;
   const id = UI.editUser, username = $('uUser').value.trim().toLowerCase();
@@ -3274,7 +3324,7 @@ async function handleUpload(ev){
         if(!dtStr){ skipped++; return; }
         const dt = parseDate(dtStr);
         if(!dt){ skipped++; return; }
-        const dateKey = localKey(dt);
+        const dateKey = localKey(new Date(dt.getTime() - 5*3600000)); // قبل 5 الفجر = يوم الشغل السابق
         let emp = null;
         if(code){
           emp = emps.find(e => norm(e.code) === norm(code) && norm(e.name) === norm(name)) ||
@@ -3285,8 +3335,8 @@ async function handleUpload(ev){
         matched++;
         items.push({ branchId: bId, empId: emp.id, code: emp.code, name: emp.name, dateKey, timeMs: dt.getTime(), status });
       });
-      const dates = new Set(items.map(i => i.dateKey));
-      if(replace && items.length) await fsBatchDel('punches', p => p.branchId === bId && dates.has(p.dateKey));
+      const dates = new Set(items.map(i => localKey(new Date(i.timeMs))));
+      if(replace && items.length) await fsBatchDel('punches', p => p.branchId === bId && dates.has(localKey(new Date(p.timeMs))));
       if(items.length) await fsBatchAdd('punches', items);
       await fsUpd('branches', bId, { lastUpload: Date.now() });
       await loadAll();
@@ -4779,7 +4829,7 @@ async function changeMaintenancePassword(){
 }
 
 const api = {
-  saveCalcRule, deleteCalcRule, loadLogs, setCalcOption, applyRole, editUser, saveUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
+  saveCalcRule, deleteCalcRule, loadLogs, setCalcOption, applyRole, editUser, saveUser, deleteUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
