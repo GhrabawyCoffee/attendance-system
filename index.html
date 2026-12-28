@@ -483,6 +483,26 @@ new MutationObserver(applyPerms).observe(document.body, { childList:true, subtre
 const SCOPED = ['employees','punches','daily','hr'];
 const colRef = n => currentUser?.branchId && SCOPED.includes(n)
   ? query(collection(db, n), where('branchId','==', currentUser.branchId)) : collection(db, n);
+const startKey = () => { const d = new Date(); return localKey(new Date(d.getFullYear(), d.getMonth()-1, 1)); };
+const dated = n => DB.since && (n === 'daily' || n === 'punches') ? query(colRef(n), where('dateKey','>=', DB.since)) : colRef(n);
+const fsDated = async n => (await getDocs(dated(n))).docs.map(d => ({ id: d.id, ...d.data() }));
+async function ensureSince(from){
+  if(!DB.since || (from && from >= DB.since)) return;
+  showLoader(true);
+  const old = DB.since;
+  try {
+    DB.since = from || '';
+    [DB.daily, DB.punches] = await Promise.all([fsDated('daily'), fsDated('punches')]);
+    startLive();
+  } catch(e){ DB.since = old; alert('تعذر تحميل البيانات: ' + e.message); throw e; }
+  finally { showLoader(false); }
+}
+const PRE = {
+  generateReport: () => $('repFrom').value, generateComparison: () => $('cmpFrom').value,
+  generateEmployeeReport: () => $('empRepFrom').value,
+  setDailyDate: d => { const x = new Date(d + 'T00:00:00'); x.setDate(x.getDate()-1); return d ? localKey(x) : DB.since; },
+  backupSystem: () => '', previewReset: () => '', executeReset: () => ''
+};
 const mine = (n, list) => n === 'branches' && currentUser?.branchId ? list.filter(b => b.id === currentUser.branchId) : list;
 const db = getFirestore(app);
 
@@ -672,11 +692,14 @@ function getEmpLeaveForDay(empId, dateKey){
 }
 
 async function loadAll(){
+  // بعد أول تحميل التحديث اللحظي كفاية، فمش بنقرا كل حاجة تاني
+  if(unsubs.length){ if(isAdm()) DB.profiles = await fsAll('profiles'); return; }
+  if(DB.since === undefined) DB.since = startKey();
   showLoader(true);
   try {
     const [b, u, s, e, p, d, h, hr, st] = await Promise.all([
       fsAll('branches'), isAdm() ? fsAll('users') : [], fsAll('shifts'),
-      fsAll('employees'), fsAll('punches'), fsAll('daily'),
+      fsAll('employees'), fsDated('punches'), fsDated('daily'),
       fsAll('holidays'), fsAll('hr'), fsAll('settings')
     ]);
     DB.profiles = isAdm() ? await fsAll('profiles') : [];
@@ -691,7 +714,7 @@ function startLive(){
   unsubs.forEach(u => { try{ u(); }catch(e){} });
   unsubs = [];
   ['daily','punches','employees','shifts','branches','holidays','hr'].forEach(col => {
-    unsubs.push(onSnapshot(colRef(col), snap => {
+    unsubs.push(onSnapshot(dated(col), snap => {
       DB[col] = mine(col, snap.docs.map(d => ({ id: d.id, ...d.data() })));
       if(currentUser && !['reports','employee','compare'].includes(activePage)) refreshPage();
     }, err => { console.error('onSnapshot error for', col, err); }));
@@ -743,6 +766,7 @@ async function doLogin(){
 }
 async function doLogout(){ stopLive(); await signOut(auth); location.reload(); }
 function enterApp(){
+  UI.repFrom = UI.cmpFrom = UI.empRepFrom = startKey();
   $('loginPage').style.display = 'none';
   $('app').style.display = 'grid';
   const role = isAdm() ? 'مدير النظام' : (currentUser.title || 'مستخدم');
@@ -786,6 +810,7 @@ function navigateTo(page){
   $('mainContent').scrollTop = 0;
 }
 function refreshPage(){
+  if($('resetPreview')?.innerHTML) return;
   const ae = document.activeElement;
   if(ae && ['INPUT','SELECT','TEXTAREA'].includes(ae.tagName)) return;
   if(document.querySelector('.emp-card.saving')) return;
@@ -4644,7 +4669,11 @@ const api = {
   setHrBranch, setHrFrom, setHrTo, setHrFilterType, setHrEmpFilter, clearHrFilters,
   openHrModal, onHrTypeChange, saveHrTransaction, editHrTransaction, deleteHrTransaction
 };
-Object.keys(api).forEach(k => { const f = api[k]; if(typeof f === 'function') window[k] = (...a) => allowed(k) ? f(...a) : alert('ليس لديك صلاحية'); });
+Object.keys(api).forEach(k => { const f = api[k]; if(typeof f === 'function') window[k] = (...a) => {
+  if(!allowed(k)) return alert('ليس لديك صلاحية');
+  if(PRE[k]) return ensureSince(PRE[k](...a)).then(() => f(...a));
+  return f(...a);
+}; });
 window.$ = $;
 
 // الوقت بنظام 24 ساعة: 9 ← 09:00 و 1730 ← 17:30
