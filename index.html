@@ -365,6 +365,11 @@ tbody tr:last-child td{border-bottom:none}
     font-size: 9.5px; z-index: 1000; height: 20px;
   }
 }
+/* الساعة 24 */
+.time-inputs{grid-template-columns:minmax(0,1fr);gap:8px}
+.time-group{min-width:0}
+.t24{display:flex;direction:ltr;align-items:center;gap:4px}
+.t24 select{flex:1;min-width:0;padding:8px 4px;border:1.5px solid var(--gray-200);border-radius:8px;font-size:15px;font-weight:700;text-align:center;background:#fff}
 </style>
 </head>
 <body>
@@ -467,7 +472,7 @@ need('emp_edit','addEmp setEmpShift importEmployees transferEmp confirmTransfer 
 need('emp_del','deleteEmp');
 need('org','openAddBranchModal setDefaultShift editBranchWhatsApp addShift deleteShift');
 need('company','addHoliday deleteHoliday saveCompanyIdentity uploadLogo removeLogo');
-need('admin','deleteBranch editBranchPass executeReset backupSystem restoreSystem toggleMaintenance changeMaintenancePassword saveCompareTolerance');
+need('admin','setCalcOption deleteBranch editBranchPass executeReset backupSystem restoreSystem toggleMaintenance changeMaintenancePassword saveCompareTolerance');
 const allowed = n => !FN[n] || can(FN[n]);
 function applyPerms(){
   if(!currentUser) return;
@@ -1942,7 +1947,7 @@ function shareCompareWhatsApp(){
 function renderSettings(){
   const isAdmin = isAdm();
   const tabs = [['branches','الفروع','org'],['shifts','الشفتات','org'],['employees','الموظفين','emp_view'],
-    ['holidays','🎉 الإجازات','company'],['branding','🎨 هوية الشركة','company'],['compare','⚖️ المقارنة','admin'],
+    ['holidays','🎉 الإجازات','company'],['branding','🎨 هوية الشركة','company'],['compare','⚖️ الحسابات','admin'],
     ['users','👥 المستخدمين','admin'],['reset','🗑️ تهيئة','admin']].filter(x => can(x[2])).map(x => ({ id:x[0], label:x[1] }));
   const tab = tabs.some(t => t.id === UI.settingsTab) ? UI.settingsTab : tabs[0].id;
   return `<div class="card">
@@ -2036,9 +2041,16 @@ async function deleteHoliday(id){
   finally { showLoader(false); }
 }
 
+async function setCalcOption(key, on){
+  await saveMaintenanceSettings({ [key]: on });
+  renderPage();
+}
 function renderCompareSettingsTab(){
   const t = DB.settings?.cmpTolerance ?? DEFAULT_TOL;
+  const sw = (key, label) => `<label style="display:flex;gap:8px;align-items:center;margin-bottom:10px;font-weight:700">
+    <input type="checkbox" style="width:18px;height:18px" ${DB.settings?.[key] === false ? '' : 'checked'} onchange="setCalcOption('${key}', this.checked)"> ${label}</label>`;
   return `
+    <div class="card">${sw('calcOvertime','حساب الإضافي')}${sw('calcLate','حساب التأخير')}</div>
     <div class="card" style="background:var(--gray-50);box-shadow:none;border:1px solid var(--gray-200)">
       <div style="font-size:14px;font-weight:700;margin-bottom:14px">⚖️ إعدادات المقارنة</div>
       <div class="form-row">
@@ -3300,8 +3312,9 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   let lateRaw = Math.max(0, diff);
   if(lateRaw <= (sh.graceMins||0)) lateRaw = 0;
   const requiredMins = Math.max(0, shiftMins - excusedMins);
-  const overtime = workMins - requiredMins;
-  const netLate = Math.max(0, lateRaw - (permType === 'hour' ? Math.round(permHours*60) : 0));
+  let overtime = workMins - requiredMins;
+  if(DB.settings?.calcOvertime === false) overtime = Math.min(0, overtime);
+  const netLate = DB.settings?.calcLate === false ? 0 : Math.max(0, lateRaw - (permType === 'hour' ? Math.round(permHours*60) : 0));
   let statusLabel = 'منتظم';
   if(netLate > 0) statusLabel = 'تأخير';
   else if(overtime < -1) statusLabel = 'عجز';
@@ -4645,7 +4658,7 @@ async function changeMaintenancePassword(){
 }
 
 const api = {
-  applyRole, editUser, saveUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
+  setCalcOption, applyRole, editUser, saveUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
@@ -4689,6 +4702,31 @@ document.addEventListener('change', ev => {
   }
   el.value = m[1].padStart(2,'0') + ':' + (m[2] || '00');
 }, true);
+// قائمتين (ساعة : دقيقة) بنظام 24 بدل الكتابة
+const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+function t24(input){
+  input.dataset.ready = '1'; input.type = 'hidden';
+  const box = document.createElement('div'); box.className = 't24';
+  const make = n => { const s = document.createElement('select');
+    s.add(new Option('--', ''));
+    for(let i=0;i<n;i++){ const v = String(i).padStart(2,'0'); s.add(new Option(v, v)); }
+    return s; };
+  const h = make(24), m = make(60);
+  box.append(h, ':', m); input.after(box);
+  const sync = () => { const [a='', b=''] = proto.get.call(input).split(':'); h.value = a; m.value = b; };
+  Object.defineProperty(input, 'value', { get: () => proto.get.call(input), set: v => { proto.set.call(input, v); sync(); } });
+  sync();
+  [h, m].forEach(sel => sel.onchange = e => {
+    e.stopPropagation();
+    if(sel === h && h.value && !m.value) m.value = '00';
+    if(sel === m && m.value && !h.value) h.value = '00';
+    input.value = h.value ? h.value + ':' + m.value : '';
+    input.dispatchEvent(new Event('change', { bubbles:true }));
+  });
+  if(input.matches('.f-in,.f-out') && !can('daily_edit')) h.disabled = m.disabled = true;
+}
+new MutationObserver(() => document.querySelectorAll('input[data-t24]:not([data-ready])').forEach(t24))
+  .observe(document.body, { childList:true, subtree:true });
 ['loginUser','loginPass'].forEach(id => $(id).addEventListener('keydown', e => { if(e.key === 'Enter') doLogin(); }));
 $('loginSub').textContent = 'تسجيل الدخول';
 const stop = onAuthStateChanged(auth, u => { stop(); if(u) startSession(u.uid); });
