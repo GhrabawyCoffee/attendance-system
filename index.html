@@ -976,11 +976,11 @@ function renderDaily(){
         <div class="time-inputs">
           <div class="time-group">
             <label>🕐 الدخول</label>
-            <input type="time" class="f-in" value="${timeIn}" onchange="saveCard('${e.id}')">
+            <input type="text" inputmode="numeric" data-t24 placeholder="00:00" maxlength="5" dir="ltr" class="f-in" value="${timeIn}" onchange="saveCard('${e.id}')">
           </div>
           <div class="time-group">
             <label>🕐 الخروج</label>
-            <input type="time" class="f-out" value="${timeOut}" onchange="saveCard('${e.id}')">
+            <input type="text" inputmode="numeric" data-t24 placeholder="00:00" maxlength="5" dir="ltr" class="f-out" value="${timeOut}" onchange="saveCard('${e.id}')">
           </div>
         </div>
       </div>
@@ -2508,6 +2508,20 @@ async function openAddBranchModal(){
   await loadAll(); renderPage();
 }
 function submitAddBranch(){}
+const ROLES = {
+  'مدير فرع':'daily_view daily_edit hr_view hr_edit reports_view export',
+  'مسجل حضور':'daily_view daily_edit',
+  'موارد بشرية':'daily_view hr_view hr_edit hr_del emp_view emp_edit reports_view export company',
+  'محاسب':'hr_view reports_view compare_view export',
+  'مسؤول البصمة':'upload reports_view compare_view',
+  'مشاهدة فقط':'dash daily_view hr_view reports_view compare_view emp_view'
+};
+function applyRole(r){
+  if(!ROLES[r]) return;
+  const list = ROLES[r].split(' ');
+  document.querySelectorAll('.uPerm').forEach(c => c.checked = list.includes(c.value));
+  $('uTitle').value = r;
+}
 function renderUsersTab(){
   const e = DB.profiles.find(p => p.id === UI.editUser);
   const rows = DB.profiles.map(p => `<tr><td>${esc(p.username)}</td><td>${esc(p.name)}</td><td>${esc(p.role === 'admin' ? 'أدمن' : p.title || '')}</td>
@@ -2516,6 +2530,7 @@ function renderUsersTab(){
   return `<div class="table-wrap"><table><tr><th>اليوزر</th><th>الاسم</th><th>الوظيفة</th><th>الفرع</th><th>الحالة</th><th></th></tr>${rows}</table></div>
   <div class="card mt-3"><b>${e ? 'تعديل ' + esc(e.username) : '➕ مستخدم جديد'}</b>
     <div class="form-row mt-3">
+      <div class="field"><label>⚡ قالب جاهز</label><select onchange="applyRole(this.value)"><option value="">— اختر —</option>${Object.keys(ROLES).map(r => `<option>${r}</option>`).join('')}</select></div>
       <div class="field"><label>اسم المستخدم (حروف إنجليزي)</label><input id="uUser" value="${esc(e?.username)}" ${e ? 'disabled' : ''}></div>
       ${e ? '' : '<div class="field"><label>كلمة المرور (6 على الأقل)</label><input id="uPass"></div>'}
       <div class="field"><label>الاسم</label><input id="uName" value="${esc(e?.name)}"></div>
@@ -2624,8 +2639,8 @@ function renderShiftsTab(){
       <div class="form-row">
         <div class="field"><label>الفرع</label><select id="shBranch"><option value="">اختر</option>${branchOpts}</select></div>
         <div class="field"><label>اسم الشفت</label><input id="shName"></div>
-        <div class="field"><label>بداية</label><input type="time" id="shStart" value="09:00" onchange="autoShiftHours()"></div>
-        <div class="field"><label>نهاية</label><input type="time" id="shEnd" value="17:00" onchange="autoShiftHours()"></div>
+        <div class="field"><label>بداية</label><input type="text" inputmode="numeric" data-t24 placeholder="00:00" maxlength="5" dir="ltr" id="shStart" value="09:00" onchange="autoShiftHours()"></div>
+        <div class="field"><label>نهاية</label><input type="text" inputmode="numeric" data-t24 placeholder="00:00" maxlength="5" dir="ltr" id="shEnd" value="17:00" onchange="autoShiftHours()"></div>
         <div class="field" style="max-width:100px"><label>ساعات</label><input type="number" id="shHours" value="8" step="0.5"></div>
         <div class="field" style="max-width:100px"><label>سماح</label><input type="number" id="shGrace" value="15"></div>
         <button class="btn btn-primary" onclick="addShift()">إضافة</button>
@@ -4605,7 +4620,7 @@ async function changeMaintenancePassword(){
 }
 
 const api = {
-  editUser, saveUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
+  applyRole, editUser, saveUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
@@ -4632,6 +4647,19 @@ const api = {
 Object.keys(api).forEach(k => { const f = api[k]; if(typeof f === 'function') window[k] = (...a) => allowed(k) ? f(...a) : alert('ليس لديك صلاحية'); });
 window.$ = $;
 
+// الوقت بنظام 24 ساعة: 9 ← 09:00 و 1730 ← 17:30
+document.addEventListener('change', ev => {
+  const el = ev.target;
+  if(!el.matches?.('[data-t24]')) return;
+  const v = el.value.trim().replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+  if(!v){ el.value = ''; return; }
+  const m = v.match(/^(\d{1,2})(?::?(\d{2}))?$/);
+  if(!m || +m[1] > 23 || +(m[2]||0) > 59){
+    alert('وقت غير صحيح. مثال: 09:00 أو 17:30');
+    el.value = el.defaultValue; ev.stopImmediatePropagation(); return;
+  }
+  el.value = m[1].padStart(2,'0') + ':' + (m[2] || '00');
+}, true);
 ['loginUser','loginPass'].forEach(id => $(id).addEventListener('keydown', e => { if(e.key === 'Enter') doLogin(); }));
 $('loginSub').textContent = 'تسجيل الدخول';
 const stop = onAuthStateChanged(auth, u => { stop(); if(u) startSession(u.uid); });
