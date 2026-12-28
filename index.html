@@ -435,7 +435,7 @@ tbody tr:last-child td{border-bottom:none}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   getFirestore, collection, doc, getDocs,
-  addDoc, getDoc, setDoc, query, where, updateDoc, deleteDoc, writeBatch, onSnapshot
+  addDoc, getDoc, setDoc, query, where, orderBy, limit, updateDoc, deleteDoc, writeBatch, onSnapshot
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -458,7 +458,7 @@ const PERMS = { dash:'عرض الرئيسية', daily_view:'عرض التسجي�
   hr_view:'عرض السلف والجزاءات', hr_edit:'إضافة وتعديل السلف', hr_del:'حذف السلف', upload:'رفع البصمة',
   reports_view:'التقارير وسجل الموظف', export:'تصدير وطباعة وإرسال', compare_view:'المقارنة',
   emp_view:'عرض الموظفين', emp_edit:'إضافة وتعديل ونقل الموظفين', emp_del:'حذف الموظفين',
-  branches:'إدارة الفروع', shifts:'إدارة الشفتات', holidays:'الإجازات الرسمية', brand:'هوية الشركة', calc:'إعدادات الحسابات (لكل الفروع)' };
+  branches:'إدارة الفروع', shifts:'إدارة الشفتات', holidays:'الإجازات الرسمية', brand:'هوية الشركة', calc:'إعدادات الحسابات (لكل الفروع)', logs:'سجل التعديلات (لكل الفروع)' };
 const isAdm = () => currentUser?.role === 'admin';
 const can = p => isAdm() || (p !== 'admin' && !!currentUser?.perms?.[p]);
 const FN = {};
@@ -626,21 +626,32 @@ async function fsAll(n){
   const s = await getDocs(colRef(n));
   return s.docs.map(d => ({ id: d.id, ...d.data() }));
 }
+const LOG_COLS = { daily:'التسجيل اليومي', punches:'البصمات', hr:'السلف والجزاءات', employees:'الموظفين', shifts:'الشفتات', branches:'الفروع', holidays:'الإجازات', settings:'الإعدادات', profiles:'المستخدمين' };
+function writeLog(action, col, data = {}, extra = ''){
+  if(!currentUser || !LOG_COLS[col]) return;
+  const who = DB.employees.find(e => e.id === data.empId)?.name || data.name || data.username || '';
+  addDoc(collection(db, 'logs'), { at: Date.now(), uid: currentUser.id, name: currentUser.name || '',
+    action, col, info: [who, data.dateKey || data.date || '', extra].filter(Boolean).join(' — ') })
+    .catch(e => console.warn('log', e));
+}
+const findRec = (col, id) => (DB[col] || []).find(x => x.id === id) || {};
 async function fsAdd(n, data){
+  writeLog('إضافة', n, data);
   const r = await addDoc(collection(db, n), data);
   return { id: r.id, ...data };
 }
-async function fsUpd(n, id, data){ await updateDoc(doc(db, n, id), data); }
-async function fsDel(n, id){ await deleteDoc(doc(db, n, id)); }
+async function fsUpd(n, id, data){ const old = findRec(n, id); writeLog('تعديل', n, { ...old, ...data }); await updateDoc(doc(db, n, id), data); }
+async function fsDel(n, id){ writeLog('حذف', n, findRec(n, id)); await deleteDoc(doc(db, n, id)); }
 async function fsBatchDel(n, fn){
   const s = await getDocs(colRef(n));
   const b = writeBatch(db);
   let c = 0;
   s.docs.forEach(d => { if(fn({id:d.id, ...d.data()})){ b.delete(d.ref); c++; } });
-  if(c) await b.commit();
+  if(c){ await b.commit(); writeLog('حذف', n, {}, c + ' سجل'); }
   return c;
 }
 async function fsBatchAdd(n, items){
+  writeLog('إضافة', n, {}, items.length + ' سجل');
   const CH = 400;
   for(let i=0; i<items.length; i+=CH){
     const b = writeBatch(db);
@@ -792,7 +803,7 @@ function toggleSidebar(){ $('sidebar').classList.toggle('open'); }
 function pages(){
   return [['dashboard','📊','الرئيسية','dash'],['daily','📅','التسجيل اليومي','daily_view'],['hr','💼','السلف والجزاءات','hr_view'],
     ['settings','⚙️','الإعدادات',''],['uploads','📥','رفع البصمة','upload'],['reports','📈','التقارير','reports_view'],
-    ['employee','👤','سجل الموظف','reports_view'],['compare','🔍','المقارنة','compare_view'],['calc','⚖️','الحسابات','calc']]
+    ['employee','👤','سجل الموظف','reports_view'],['compare','🔍','المقارنة','compare_view'],['calc','⚖️','الحسابات','calc'],['logs','🧾','سجل التعديلات','logs']]
     .filter(x => x[3] ? can(x[3]) : ['branches','shifts','emp_view','holidays','brand'].some(can))
     .map(x => ({ id:x[0], icon:x[1], label:x[2] }));
 }
@@ -837,14 +848,18 @@ function getCurrentPrintBranch(){
   return '';
 }
 function renderPage(){
-  const titles = { dashboard:'الرئيسية', daily:'التسجيل اليومي', hr:'💼 السلف والجزاءات', settings:'الإعدادات', uploads:'رفع البصمة', reports:'التقارير', employee:'سجل الموظف', compare:'🔍 المقارنة', calc:'⚖️ الحسابات' };
+  const titles = { dashboard:'الرئيسية', daily:'التسجيل اليومي', hr:'💼 السلف والجزاءات', settings:'الإعدادات', uploads:'رفع البصمة', reports:'التقارير', employee:'سجل الموظف', compare:'🔍 المقارنة', calc:'⚖️ الحسابات', logs:'🧾 سجل التعديلات' };
   $('pageTitle').textContent = titles[activePage] || '';
-  const content = { dashboard: renderDashboard, daily: renderDaily, hr: renderHr, settings: renderSettings, uploads: renderUploads, reports: renderReports, employee: renderEmployeeHistory, compare: renderCompare, calc: renderCompareSettingsTab };
+  const content = { dashboard: renderDashboard, daily: renderDaily, hr: renderHr, settings: renderSettings, uploads: renderUploads, reports: renderReports, employee: renderEmployeeHistory, compare: renderCompare, calc: renderCompareSettingsTab, logs: renderLogs };
   let banner = '';
   if(DB.settings?.maintenance){
     banner = `<div class="alert alert-danger" style="margin-bottom:16px;font-size:14px">
       🔴 <b>النظام تحت الصيانة</b> — الفروع لا تستطيع تسجيل الدخول حالياً
     </div>`;
+  }
+  if(isAdm() && !(Date.now() - DB.settings?.lastBackup < 7*86400000)){
+    banner += `<div class="alert alert-warning no-print">💾 مفيش نسخة احتياطية من أسبوع أو أكتر.
+      <button class="btn btn-warning btn-sm" onclick="backupSystem()">نزّل دلوقتي</button></div>`;
   }
   $('mainContent').innerHTML = banner + (pages().some(i => i.id === activePage) ? content[activePage]() : '<div class="card">لا توجد صلاحيات لهذا الحساب</div>');
   updatePrintBranding(getCurrentPrintBranch());
@@ -1296,6 +1311,7 @@ async function saveAll(bId, date){
         await b.commit();
       }
     }
+    writeLog('حفظ الكل', 'daily', { dateKey: date }, branchName(bId));
     await loadAll();
     renderPage();
   } catch(e){ alert('خطأ في الحفظ: ' + e.message); }
@@ -2610,6 +2626,19 @@ function applyRole(r){
   document.querySelectorAll('.uPerm').forEach(c => c.checked = list.includes(c.value));
   $('uTitle').value = r;
 }
+async function loadLogs(){
+  try {
+    const snap = await getDocs(query(collection(db, 'logs'), orderBy('at','desc'), limit(200)));
+    UI.logs = snap.docs.map(d => d.data());
+  } catch(e){ UI.logs = []; alert('تعذر تحميل السجل: ' + e.message); }
+  if(activePage === 'logs') renderPage();
+}
+function renderLogs(){
+  if(!UI.logs){ loadLogs(); return '<div class="card">جاري التحميل…</div>'; }
+  const rows = UI.logs.map(l => `<tr><td dir="ltr">${localKey(l.at)} ${fmtHM(l.at)}</td><td>${esc(l.name)}</td><td>${esc(l.action)}</td><td>${esc(LOG_COLS[l.col])}</td><td>${esc(l.info)}</td></tr>`).join('');
+  return `<div class="card"><div class="card-header"><div class="card-title">آخر 200 عملية</div><button class="btn btn-outline btn-sm" onclick="loadLogs()">🔄 تحديث</button></div>
+    <div class="table-wrap"><table><tr><th>الوقت</th><th>المستخدم</th><th>العملية</th><th>القسم</th><th>التفاصيل</th></tr>${rows}</table></div></div>`;
+}
 function renderUsersTab(){
   const e = DB.profiles.find(p => p.id === UI.editUser);
   const rows = DB.profiles.map(p => `<tr><td>${esc(p.username)}</td><td>${esc(p.name)}</td><td>${esc(p.role === 'admin' ? 'أدمن' : p.title || '')}</td>
@@ -2644,7 +2673,7 @@ async function saveUser(){
   const data = { username, name: $('uName').value.trim() || username, title: $('uTitle').value.trim(),
     branchId: $('uBranch').value, perms, role:'user', active: id ? $('uActive').checked : true };
   if(!id && (!/^[a-z0-9._-]+$/.test(username) || $('uPass').value.length < 6)){ alert('اليوزر حروف إنجليزي وأرقام، وكلمة المرور 6 على الأقل'); return; }
-  if(perms.calc && data.branchId){ alert('صلاحية الحسابات لازم الفرع يكون «كل الفروع»'); return; }
+  if((perms.calc || perms.logs) && data.branchId){ alert('صلاحية الحسابات وسجل التعديلات لازم الفرع يكون «كل الفروع»'); return; }
   if($('uAdmin').checked){
     if(!confirm('المستخدم ده هيبقى ليه تحكم كامل في النظام. متأكد؟')) return;
     data.role = 'admin'; data.branchId = '';
@@ -2654,6 +2683,7 @@ async function saveUser(){
     let uid = id;
     if(!uid){ uid = (await createUserWithEmailAndPassword(auth2, toEmail(username), $('uPass').value)).user.uid; await signOut(auth2); }
     await setDoc(doc(db, 'profiles', uid), data);
+    writeLog(id ? 'تعديل' : 'إضافة', 'profiles', data);
     UI.editUser = ''; await loadAll(); renderPage(); alert('✅ تم الحفظ');
   } catch(e){ alert('❌ ' + e.message); }
   finally { showLoader(false); }
@@ -4640,6 +4670,8 @@ async function backupSystem(){
     a.click();
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 2000);
+    await saveMaintenanceSettings({ lastBackup: Date.now() });
+    renderPage();
   } catch(e){ alert('خطأ في النسخ الاحتياطي: ' + e.message); }
   finally { showLoader(false); }
 }
@@ -4745,7 +4777,7 @@ async function changeMaintenancePassword(){
 }
 
 const api = {
-  saveCalcRule, deleteCalcRule, setCalcOption, applyRole, editUser, saveUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
+  saveCalcRule, deleteCalcRule, loadLogs, setCalcOption, applyRole, editUser, saveUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
