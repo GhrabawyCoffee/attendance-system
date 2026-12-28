@@ -406,6 +406,20 @@ body{font-family:'IBM Plex Sans Arabic','Segoe UI',Tahoma,sans-serif;font-varian
 .emp-card.status-mission{border-inline-start-color:#9333ea}
 table thead th{position:sticky;top:0;background:var(--gray-100);color:var(--ink);z-index:1}
 tbody tr:hover td{background:rgba(15,118,110,.05)}
+.dash-hero{background:var(--ink);color:#fff;border-radius:12px;padding:20px 22px;margin-bottom:14px}
+.dash-hero h2{font-size:22px}.dash-hero p{color:#b9cfd5}
+.dash-actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.dash-actions .btn{background:#fff}
+.dash-stat{display:block}
+.dash-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;align-items:start}
+.dash-grid .card{margin:0}
+.dash-list{list-style:none;margin-top:8px}
+.dash-list li{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--gray-100)}
+.dash-list small,.dash-empty,.dash-money small{color:var(--gray-500)}
+.dash-branch{display:grid;grid-template-columns:1fr auto;width:100%;text-align:right;padding:9px 0;gap:4px}
+.dash-branch i{grid-column:1/-1;height:6px;background:var(--gray-100);border-radius:6px;overflow:hidden}
+.dash-branch b{display:block;height:100%;background:var(--primary)}
+.dash-money{display:flex;gap:32px;margin-top:10px}.dash-money b{display:block;font-size:24px}
 input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
 }
 </style>
@@ -492,7 +506,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const auth2 = getAuth(initializeApp(firebaseConfig, 'creator'));
 const toEmail = u => u.includes('@') ? u : u.toLowerCase() + '@attendance.local';
-const PERMS = { dash:'عرض الرئيسية', daily_view:'عرض التسجيل اليومي', daily_edit:'تسجيل وتعديل اليومي', autofill:'ملء تلقائي من البصمة', punch_read:'رؤية أوقات البصمة',
+const PERMS = { daily_view:'عرض التسجيل اليومي', daily_edit:'تسجيل وتعديل اليومي', autofill:'ملء تلقائي من البصمة', punch_read:'رؤية أوقات البصمة',
   hr_view:'عرض السلف والجزاءات', hr_edit:'إضافة وتعديل السلف', hr_del:'حذف السلف', upload:'رفع البصمة',
   reports_view:'التقارير وسجل الموظف', export:'تصدير وطباعة وإرسال', compare_view:'المقارنة',
   emp_view:'عرض الموظفين', emp_edit:'إضافة وتعديل ونقل الموظفين', emp_del:'حذف الموظفين',
@@ -844,7 +858,7 @@ function pages(){
   return [['dashboard','📊','الرئيسية','dash'],['daily','📅','التسجيل اليومي','daily_view'],['hr','💼','السلف والجزاءات','hr_view'],
     ['settings','⚙️','الإعدادات',''],['uploads','📥','رفع البصمة','upload'],['reports','📈','التقارير','reports_view'],
     ['employee','👤','سجل الموظف','reports_view'],['compare','🔍','المقارنة','compare_view'],['calc','⚖️','الحسابات','calc'],['logs','🧾','سجل التعديلات','logs']]
-    .filter(x => x[3] ? can(x[3]) : ['branches','shifts','emp_view','holidays','brand'].some(can))
+    .filter(x => x[0] === 'dashboard' || (x[3] ? can(x[3]) : ['branches','shifts','emp_view','holidays','brand'].some(can)))
     .map(x => ({ id:x[0], icon:x[1], label:x[2] }));
 }
 function buildNav(){
@@ -906,51 +920,58 @@ function renderPage(){
 }
 
 function renderDashboard(){
-  if(DB.branches.length === 0){
-    return `<div class="card"><div class="empty"><div class="empty-icon">🏢</div><div class="empty-title">لا توجد فروع</div>
-      <button class="btn btn-primary mt-3" onclick="navigateTo('settings')">إضافة فرع</button></div></div>`;
-  }
-  const t = today();
-  const activeEmps = DB.employees.filter(e => e.active !== false).length;
-  const todayEntries = DB.daily.filter(d => d.dateKey === t).length;
-  const totalPunches = DB.punches.length;
-  const holidaysCount = DB.holidays.length;
-  const hrCount = DB.hr.length;
-  const branchCards = DB.branches.map(b => {
-    const emps = DB.employees.filter(e => e.branchId === b.id && e.active !== false).length;
-    const todayC = DB.daily.filter(d => d.branchId === b.id && d.dateKey === t).length;
-    const percent = emps ? Math.round(todayC / emps * 100) : 0;
-    return `<div class="card">
-      <div class="card-header">
-        <div><div class="card-title">${esc(b.name)}</div><div class="card-subtitle">${emps} موظف</div></div>
-        <span class="badge b-${percent >= 100 ? 'green' : percent > 0 ? 'orange' : 'gray'}">${percent}%</span>
-      </div>
-      <div style="background:var(--gray-100);border-radius:8px;height:8px;overflow:hidden;margin-bottom:12px">
-        <div style="background:var(--success);height:100%;width:${percent}%"></div>
-      </div>
-      <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--gray-500)">
-        <span>${todayC} مسجل</span><span>${emps - todayC} متبقي</span>
-      </div>
-      <button class="btn btn-outline btn-sm mt-3" style="width:100%" onclick="viewBranchToday('${b.id}')">عرض التفاصيل</button>
-    </div>`;
-  }).join('');
-  return `
-    <div class="stats">
-      <div class="stat"><div class="stat-icon blue">🏢</div><div class="stat-value">${DB.branches.length}</div><div class="stat-label">الفروع</div></div>
-      <div class="stat"><div class="stat-icon green">👥</div><div class="stat-value">${activeEmps}</div><div class="stat-label">الموظفين</div></div>
-      <div class="stat"><div class="stat-icon orange">✅</div><div class="stat-value">${todayEntries}</div><div class="stat-label">تسجيلات اليوم</div></div>
-      <div class="stat"><div class="stat-icon purple">📥</div><div class="stat-value">${totalPunches}</div><div class="stat-label">البصمات</div></div>
-      <div class="stat"><div class="stat-icon teal">💼</div><div class="stat-value">${hrCount}</div><div class="stat-label">حركات HR</div></div>
-      <div class="stat"><div class="stat-icon red">🎉</div><div class="stat-value">${holidaysCount}</div><div class="stat-label">الإجازات الرسمية</div></div>
+  const t = today(), mine = currentUser.branchId;
+  const branches = DB.branches.filter(b => !mine || b.id === mine);
+  const ids = new Set(branches.map(b => b.id));
+  const emps = DB.employees.filter(e => ids.has(e.branchId) && e.active !== false);
+  const panel = (title, body) => `<div class="card dash-panel"><div class="card-title">${title}</div>${body}</div>`;
+  const stat = (n, label) => `<div class="stat dash-stat"><div class="stat-value">${n}</div><div class="stat-label">${label}</div></div>`;
+  const list = (rows, empty) => rows.length
+    ? `<ul class="dash-list">${rows.slice(0,12).map(r => `<li><span>${esc(r[0])}</span><small>${esc(r[1])}</small></li>`).join('')}</ul>${rows.length > 12 ? `<small>و ${rows.length - 12} كمان</small>` : ''}`
+    : `<p class="dash-empty">${empty}</p>`;
+  const actions = pages().filter(p => p.id !== 'dashboard')
+    .map(p => `<button class="btn btn-outline" onclick="navigateTo('${p.id}')">${p.icon} ${p.label}</button>`).join('');
+  let html = `<div class="dash-hero">
+      <h2>أهلاً ${esc(currentUser.name)}</h2>
+      <p>${dayName(t)} ${t}، ${mine ? esc(branchName(mine)) : 'كل الفروع'}${isHoliday(t) ? '، إجازة رسمية: ' + esc(getHoliday(t).name) : ''}</p>
     </div>
-    <div class="card">
-      <div class="card-header">
-        <div><div class="card-title">حالة الفروع اليوم</div><div class="card-subtitle">${dayName(t)} ${t}${isHoliday(t) ? ' — 🎉 ' + esc(getHoliday(t).name) : ''}</div></div>
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px">${branchCards}</div>
-    </div>`;
+    <div class="dash-actions">${actions}</div>`;
+  let panels = '';
+  if(can('daily_view')){
+    const recs = new Map(DB.daily.filter(d => d.dateKey === t && ids.has(d.branchId)).map(d => [d.empId, d]));
+    const n = { present:0, absent:0, leave:0, mission:0 }, missing = [], away = [];
+    const names = { absent:'غياب', leave:'أجازة', mission:'مهمة' };
+    emps.forEach(e => {
+      const r = recs.get(e.id);
+      const s = getEmpLeaveForDay(e.id, t) ? 'leave' : r ? (r.status || 'present') : null;
+      if(!s){ missing.push([e.name, branchName(e.branchId)]); return; }
+      n[s]++;
+      if(s !== 'present') away.push([e.name, names[s]]);
+    });
+    html += `<div class="stats">${stat(emps.length,'الموظفين')}${stat(n.present,'حاضر')}${stat(n.absent,'غياب')}${stat(n.leave,'أجازة')}${stat(n.mission,'مهمة')}${stat(missing.length,'لسه ما اتسجلش')}</div>`;
+    panels += panel('لسه ما اتسجلوش النهاردة', list(missing, emps.length ? 'كل الموظفين اتسجلوا.' : 'مفيش موظفين لسه.'));
+    panels += panel('غياب وأجازات ومهمات النهاردة', list(away, 'مفيش.'));
+    if(branches.length > 1){
+      panels += panel('تسجيل الفروع النهاردة', branches.map(b => {
+        const mineEmps = emps.filter(e => e.branchId === b.id);
+        const done = mineEmps.filter(e => recs.has(e.id) || getEmpLeaveForDay(e.id, t)).length;
+        const pc = mineEmps.length ? Math.round(done / mineEmps.length * 100) : 0;
+        return `<button class="dash-branch" onclick="viewBranchToday('${b.id}')"><span>${esc(b.name)}</span><small>${done} من ${mineEmps.length}</small><i><b style="width:${pc}%"></b></i></button>`;
+      }).join(''));
+    }
+  }
+  if(can('hr_view')){
+    const month = DB.hr.filter(h => ids.has(h.branchId) && String(h.date).startsWith(t.slice(0,7)));
+    const sum = type => month.filter(h => h.type === type).reduce((a,h) => a + num(h.amount), 0);
+    panels += panel('السلف والجزاءات الشهر ده',
+      `<div class="dash-money"><div><b>${sum('advance')}</b><small>سلف</small></div><div><b>${sum('penalty')}</b><small>جزاءات</small></div></div>`);
+  }
+  if(can('upload') || can('compare_view')){
+    panels += panel('آخر رفع للبصمة', list(branches.map(b => [b.name, b.lastUpload ? localKey(b.lastUpload) : 'لسه ما اترفعتش']), 'مفيش فروع.'));
+  }
+  return html + `<div class="dash-grid">${panels}</div>`;
 }
-function viewBranchToday(bId){ UI.dailyBranch = bId; navigateTo('daily'); }
+function viewBranchToday(bId){ UI.dailyBranch = bId; UI.dailyDate = today(); navigateTo('daily'); }
 
 function renderDaily(){
   const isAdmin = !currentUser.branchId;
