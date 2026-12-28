@@ -458,7 +458,7 @@ const PERMS = { dash:'عرض الرئيسية', daily_view:'عرض التسجي�
   hr_view:'عرض السلف والجزاءات', hr_edit:'إضافة وتعديل السلف', hr_del:'حذف السلف', upload:'رفع البصمة',
   reports_view:'التقارير وسجل الموظف', export:'تصدير وطباعة وإرسال', compare_view:'المقارنة',
   emp_view:'عرض الموظفين', emp_edit:'إضافة وتعديل ونقل الموظفين', emp_del:'حذف الموظفين',
-  org:'إدارة الفروع والشفتات', company:'الإجازات وهوية الشركة' };
+  branches:'إدارة الفروع', shifts:'إدارة الشفتات', holidays:'الإجازات الرسمية', brand:'هوية الشركة', calc:'إعدادات الحسابات (لكل الفروع)' };
 const isAdm = () => currentUser?.role === 'admin';
 const can = p => isAdm() || (p !== 'admin' && !!currentUser?.perms?.[p]);
 const FN = {};
@@ -470,9 +470,12 @@ need('upload','handleUpload');
 need('export','exportReport exportComparison printComparison shareDailyWhatsApp shareReportWhatsApp shareEmployeeWhatsApp shareCompareWhatsApp');
 need('emp_edit','addEmp setEmpShift importEmployees transferEmp confirmTransfer deactivateEmp confirmDeactivate reactivateEmp');
 need('emp_del','deleteEmp');
-need('org','openAddBranchModal setDefaultShift editBranchWhatsApp addShift deleteShift');
-need('company','addHoliday deleteHoliday saveCompanyIdentity uploadLogo removeLogo');
-need('admin','setCalcOption deleteBranch editBranchPass executeReset backupSystem restoreSystem toggleMaintenance changeMaintenancePassword saveCompareTolerance');
+need('branches','openAddBranchModal setDefaultShift editBranchWhatsApp');
+need('shifts','addShift deleteShift');
+need('holidays','addHoliday deleteHoliday');
+need('brand','saveCompanyIdentity uploadLogo removeLogo');
+need('calc','saveCalcRule deleteCalcRule setCalcOption saveCompareTolerance');
+need('admin','deleteBranch editBranchPass executeReset backupSystem restoreSystem toggleMaintenance changeMaintenancePassword');
 const allowed = n => !FN[n] || can(FN[n]);
 function applyPerms(){
   if(!currentUser) return;
@@ -789,8 +792,8 @@ function toggleSidebar(){ $('sidebar').classList.toggle('open'); }
 function pages(){
   return [['dashboard','📊','الرئيسية','dash'],['daily','📅','التسجيل اليومي','daily_view'],['hr','💼','السلف والجزاءات','hr_view'],
     ['settings','⚙️','الإعدادات',''],['uploads','📥','رفع البصمة','upload'],['reports','📈','التقارير','reports_view'],
-    ['employee','👤','سجل الموظف','reports_view'],['compare','🔍','المقارنة','compare_view']]
-    .filter(x => x[3] ? can(x[3]) : ['org','emp_view','company'].some(can))
+    ['employee','👤','سجل الموظف','reports_view'],['compare','🔍','المقارنة','compare_view'],['calc','⚖️','الحسابات','calc']]
+    .filter(x => x[3] ? can(x[3]) : ['branches','shifts','emp_view','holidays','brand'].some(can))
     .map(x => ({ id:x[0], icon:x[1], label:x[2] }));
 }
 function buildNav(){
@@ -834,9 +837,9 @@ function getCurrentPrintBranch(){
   return '';
 }
 function renderPage(){
-  const titles = { dashboard:'الرئيسية', daily:'التسجيل اليومي', hr:'💼 السلف والجزاءات', settings:'الإعدادات', uploads:'رفع البصمة', reports:'التقارير', employee:'سجل الموظف', compare:'🔍 المقارنة' };
+  const titles = { dashboard:'الرئيسية', daily:'التسجيل اليومي', hr:'💼 السلف والجزاءات', settings:'الإعدادات', uploads:'رفع البصمة', reports:'التقارير', employee:'سجل الموظف', compare:'🔍 المقارنة', calc:'⚖️ الحسابات' };
   $('pageTitle').textContent = titles[activePage] || '';
-  const content = { dashboard: renderDashboard, daily: renderDaily, hr: renderHr, settings: renderSettings, uploads: renderUploads, reports: renderReports, employee: renderEmployeeHistory, compare: renderCompare };
+  const content = { dashboard: renderDashboard, daily: renderDaily, hr: renderHr, settings: renderSettings, uploads: renderUploads, reports: renderReports, employee: renderEmployeeHistory, compare: renderCompare, calc: renderCompareSettingsTab };
   let banner = '';
   if(DB.settings?.maintenance){
     banner = `<div class="alert alert-danger" style="margin-bottom:16px;font-size:14px">
@@ -1946,8 +1949,8 @@ function shareCompareWhatsApp(){
 // Settings
 function renderSettings(){
   const isAdmin = isAdm();
-  const tabs = [['branches','الفروع','org'],['shifts','الشفتات','org'],['employees','الموظفين','emp_view'],
-    ['holidays','🎉 الإجازات','company'],['branding','🎨 هوية الشركة','company'],['compare','⚖️ الحسابات','admin'],
+  const tabs = [['branches','الفروع','branches'],['shifts','الشفتات','shifts'],['employees','الموظفين','emp_view'],
+    ['holidays','🎉 الإجازات','holidays'],['branding','🎨 هوية الشركة','brand'],
     ['users','👥 المستخدمين','admin'],['reset','🗑️ تهيئة','admin']].filter(x => can(x[2])).map(x => ({ id:x[0], label:x[1] }));
   const tab = tabs.some(t => t.id === UI.settingsTab) ? UI.settingsTab : tabs[0].id;
   return `<div class="card">
@@ -2041,6 +2044,49 @@ async function deleteHoliday(id){
   finally { showLoader(false); }
 }
 
+// الأولوية: الموظف، وبعده الفرع، وبعده العام
+function calcOn(key, emp, bId){
+  const r = DB.settings?.calcRules || {};
+  return r.emps?.[emp.id]?.[key] ?? r.branches?.[bId]?.[key] ?? (DB.settings?.[key] !== false);
+}
+const copyRules = () => ({ branches:{ ...DB.settings?.calcRules?.branches }, emps:{ ...DB.settings?.calcRules?.emps } });
+async function saveCalcRule(){
+  const [type, id] = $('ruleTarget').value.split(':');
+  if(!id){ alert('اختر فرع أو موظف'); return; }
+  const rules = copyRules(), rule = {};
+  if($('ruleOt').value) rule.calcOvertime = $('ruleOt').value === '1';
+  if($('ruleLate').value) rule.calcLate = $('ruleLate').value === '1';
+  if(Object.keys(rule).length) rules[type][id] = rule; else delete rules[type][id];
+  await saveMaintenanceSettings({ calcRules: rules });
+  renderPage();
+}
+async function deleteCalcRule(type, id){
+  const rules = copyRules(); delete rules[type][id];
+  await saveMaintenanceSettings({ calcRules: rules });
+  renderPage();
+}
+function renderCalcRules(){
+  const rules = copyRules();
+  const opts = id => `<select id="${id}"><option value="">زي العام</option><option value="1">شغال</option><option value="0">متوقف</option></select>`;
+  const txt = v => v === undefined ? 'زي العام' : v ? '✅ شغال' : '⛔ متوقف';
+  const rows = ['branches','emps'].flatMap(type => Object.entries(rules[type]).map(([id, r]) => {
+    const name = type === 'branches' ? 'فرع: ' + branchName(id) : 'موظف: ' + (DB.employees.find(e => e.id === id)?.name || '—');
+    return `<tr><td>${esc(name)}</td><td>${txt(r.calcOvertime)}</td><td>${txt(r.calcLate)}</td>
+      <td><button class="btn btn-danger btn-sm" onclick="deleteCalcRule('${type}','${id}')">حذف</button></td></tr>`;
+  })).join('');
+  return `<div class="card"><b>استثناء لفرع أو موظف</b>
+    <div class="form-row mt-3">
+      <div class="field"><label>الفرع أو الموظف</label><select id="ruleTarget"><option value="">اختر</option>
+        <optgroup label="الفروع">${DB.branches.map(b => `<option value="branches:${b.id}">${esc(b.name)}</option>`).join('')}</optgroup>
+        <optgroup label="الموظفين">${DB.employees.filter(e => e.active !== false).sort((a,b) => a.name.localeCompare(b.name,'ar')).map(e => `<option value="emps:${e.id}">${esc(e.name)} — ${esc(branchName(e.branchId))}</option>`).join('')}</optgroup>
+      </select></div>
+      <div class="field"><label>الإضافي</label>${opts('ruleOt')}</div>
+      <div class="field"><label>التأخير</label>${opts('ruleLate')}</div>
+      <button class="btn btn-primary" onclick="saveCalcRule()">💾 حفظ</button>
+    </div>
+    ${rows ? `<div class="table-wrap"><table><tr><th>على مين</th><th>الإضافي</th><th>التأخير</th><th></th></tr>${rows}</table></div>` : '<div class="muted">مفيش استثناءات</div>'}
+  </div>`;
+}
 async function setCalcOption(key, on){
   await saveMaintenanceSettings({ [key]: on });
   renderPage();
@@ -2050,7 +2096,8 @@ function renderCompareSettingsTab(){
   const sw = (key, label) => `<label style="display:flex;gap:8px;align-items:center;margin-bottom:10px;font-weight:700">
     <input type="checkbox" style="width:18px;height:18px" ${DB.settings?.[key] === false ? '' : 'checked'} onchange="setCalcOption('${key}', this.checked)"> ${label}</label>`;
   return `
-    <div class="card">${sw('calcOvertime','حساب الإضافي')}${sw('calcLate','حساب التأخير')}</div>
+    <div class="card"><div class="muted">العام (للكل)</div>${sw('calcOvertime','حساب الإضافي')}${sw('calcLate','حساب التأخير')}</div>
+    ${renderCalcRules()}
     <div class="card" style="background:var(--gray-50);box-shadow:none;border:1px solid var(--gray-200)">
       <div style="font-size:14px;font-weight:700;margin-bottom:14px">⚖️ إعدادات المقارنة</div>
       <div class="form-row">
@@ -2548,7 +2595,7 @@ function submitAddBranch(){}
 const ROLES = {
   'مدير فرع':'daily_view daily_edit hr_view hr_edit reports_view export',
   'مسجل حضور':'daily_view daily_edit',
-  'موارد بشرية':'daily_view hr_view hr_edit hr_del emp_view emp_edit reports_view export company',
+  'موارد بشرية':'daily_view hr_view hr_edit hr_del emp_view emp_edit reports_view export holidays',
   'محاسب':'hr_view reports_view compare_view export',
   'مسؤول البصمة':'upload reports_view compare_view',
   'مشاهدة فقط':'dash daily_view hr_view reports_view compare_view emp_view'
@@ -2563,7 +2610,7 @@ function renderUsersTab(){
   const e = DB.profiles.find(p => p.id === UI.editUser);
   const rows = DB.profiles.map(p => `<tr><td>${esc(p.username)}</td><td>${esc(p.name)}</td><td>${esc(p.role === 'admin' ? 'أدمن' : p.title || '')}</td>
     <td>${esc(p.branchId ? branchName(p.branchId) : 'كل الفروع')}</td><td>${p.active === false ? 'موقوف' : 'مفعّل'}</td>
-    <td>${p.role === 'admin' ? '' : `<button class="btn btn-outline btn-sm" onclick="editUser('${p.id}')">تعديل</button>`}</td></tr>`).join('');
+    <td>${p.id === currentUser.id ? '' : `<button class="btn btn-outline btn-sm" onclick="editUser('${p.id}')">تعديل</button>`}</td></tr>`).join('');
   return `<div class="table-wrap"><table><tr><th>اليوزر</th><th>الاسم</th><th>الوظيفة</th><th>الفرع</th><th>الحالة</th><th></th></tr>${rows}</table></div>
   <div class="card mt-3"><b>${e ? 'تعديل ' + esc(e.username) : '➕ مستخدم جديد'}</b>
     <div class="form-row mt-3">
@@ -2574,6 +2621,7 @@ function renderUsersTab(){
       <div class="field"><label>الوظيفة</label><input id="uTitle" value="${esc(e?.title)}" placeholder="مدير فرع"></div>
       <div class="field"><label>الفرع</label><select id="uBranch"><option value="">كل الفروع</option>${DB.branches.map(b => `<option value="${b.id}" ${e?.branchId === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>
     </div>
+    <label style="display:block;margin:10px 0;font-weight:700;color:var(--danger)"><input type="checkbox" id="uAdmin" ${e?.role === 'admin' ? 'checked' : ''}> 👑 أدمن كامل (كل حاجة، ومنها المستخدمين والحذف والاسترجاع)</label>
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:6px">
       ${Object.entries(PERMS).map(([k,v]) => `<label><input type="checkbox" class="uPerm" value="${k}" ${e?.perms?.[k] ? 'checked' : ''}> ${v}</label>`).join('')}
     </div>
@@ -2592,6 +2640,11 @@ async function saveUser(){
   const data = { username, name: $('uName').value.trim() || username, title: $('uTitle').value.trim(),
     branchId: $('uBranch').value, perms, role:'user', active: id ? $('uActive').checked : true };
   if(!id && (!/^[a-z0-9._-]+$/.test(username) || $('uPass').value.length < 6)){ alert('اليوزر حروف إنجليزي وأرقام، وكلمة المرور 6 على الأقل'); return; }
+  if(perms.calc && data.branchId){ alert('صلاحية الحسابات لازم الفرع يكون «كل الفروع»'); return; }
+  if($('uAdmin').checked){
+    if(!confirm('المستخدم ده هيبقى ليه تحكم كامل في النظام. متأكد؟')) return;
+    data.role = 'admin'; data.branchId = '';
+  }
   showLoader(true);
   try {
     let uid = id;
@@ -3313,8 +3366,8 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   if(lateRaw <= (sh.graceMins||0)) lateRaw = 0;
   const requiredMins = Math.max(0, shiftMins - excusedMins);
   let overtime = workMins - requiredMins;
-  if(DB.settings?.calcOvertime === false) overtime = Math.min(0, overtime);
-  const netLate = DB.settings?.calcLate === false ? 0 : Math.max(0, lateRaw - (permType === 'hour' ? Math.round(permHours*60) : 0));
+  if(!calcOn('calcOvertime', emp, bId)) overtime = Math.min(0, overtime);
+  const netLate = !calcOn('calcLate', emp, bId) ? 0 : Math.max(0, lateRaw - (permType === 'hour' ? Math.round(permHours*60) : 0));
   let statusLabel = 'منتظم';
   if(netLate > 0) statusLabel = 'تأخير';
   else if(overtime < -1) statusLabel = 'عجز';
@@ -4658,7 +4711,7 @@ async function changeMaintenancePassword(){
 }
 
 const api = {
-  setCalcOption, applyRole, editUser, saveUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
+  saveCalcRule, deleteCalcRule, setCalcOption, applyRole, editUser, saveUser, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
