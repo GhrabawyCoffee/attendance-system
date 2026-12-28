@@ -1146,6 +1146,7 @@ function cardDataFromEl(card, bId, date){
     permType: card.querySelector('.f-ptype').value,
     permHours: num(card.querySelector('.f-phours').value),
     notes: card.querySelector('.f-notes').value.trim(),
+    confirmed: card.dataset.marked === '1' || DB.daily.some(d => d.empId === empId && d.dateKey === date && d.confirmed === true),
     updatedBy: currentUser.name,
     updatedAt: Date.now()
   };
@@ -1155,7 +1156,7 @@ function isCardEmpty(data, emp, bId){
   const defShift = emp?.shiftId || getBranch(bId)?.defaultShiftId || '';
   return !data.timeIn && !data.timeOut && !data.notes
     && data.status === 'present' && data.permType === 'none'
-    && !data.permHours && data.shiftId === defShift;
+    && !data.permHours && data.shiftId === defShift && !data.confirmed;
 }
 
 async function persistCard(card, empId){
@@ -1237,6 +1238,7 @@ async function markAllPresent(bId, date){
     if(tf) tf.style.display = '';
     card.classList.remove('status-absent','status-leave','status-mission');
   });
+  cards.forEach(c => c.dataset.marked = '1');
   await saveAll(bId, date);
 }
 
@@ -1246,7 +1248,7 @@ async function saveAll(bId, date){
   showLoader(true);
   try {
     cards.forEach(card => { clearTimeout(card.__t); card.classList.remove('saving'); });
-    const old = DB.daily.filter(d => d.branchId === bId && d.dateKey === date);
+    const old = DB.daily.filter(d => d.branchId === bId && d.dateKey === date && DB.employees.some(e => e.id === d.empId && e.branchId === bId && e.active !== false));
     const oldMap = {};
     old.forEach(d => { oldMap[d.empId] = d; });
     const allEmps = DB.employees.filter(e => e.branchId === bId && e.active !== false);
@@ -3164,7 +3166,7 @@ async function handleUpload(ev){
       const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { raw:false });
       const emps = DB.employees.filter(e => e.branchId === bId);
       if(!emps.length){ alert('لا يوجد موظفين'); return; }
-      if(replace) await fsBatchDel('punches', p => p.branchId === bId);
+      
       const items = []; let matched = 0, skipped = 0;
       rows.forEach(r => {
         const code = String(r['No.'] ?? r['Code'] ?? r['ID'] ?? r['كود'] ?? r['الرقم'] ?? '').trim();
@@ -3185,6 +3187,8 @@ async function handleUpload(ev){
         matched++;
         items.push({ branchId: bId, empId: emp.id, code: emp.code, name: emp.name, dateKey, timeMs: dt.getTime(), status });
       });
+      const dates = new Set(items.map(i => i.dateKey));
+      if(replace && items.length) await fsBatchDel('punches', p => p.branchId === bId && dates.has(p.dateKey));
       if(items.length) await fsBatchAdd('punches', items);
       await fsUpd('branches', bId, { lastUpload: Date.now() });
       await loadAll();
@@ -3768,6 +3772,7 @@ function renderEmployeeHistory(){
     grand.holiday += b.totals.holiday;
     grand.rest += b.totals.rest;
   });
+  lastEmpReport = { emp, from, to, branchStats, grand };
   const overColor = grand.overtime >= 0 ? 'var(--primary)' : 'var(--danger)';
   const grandSummary = `<div class="card">
     <div class="card-header">
@@ -4708,6 +4713,65 @@ window.$ = $;
     $('loginHint').textContent = 'افتح Console (F12) للتفاصيل';
   } finally { showLoader(false); }
 })();
+</script>
+<script type="module">
+// طباعة المقارنة: كل موظف في صفحة A4 واحدة
+window.printComparison = function(empId){
+  let cards = [...document.querySelectorAll('.cmp-emp-card')];
+  if(empId) cards = cards.filter(c => c.dataset.cmpEmp === empId);
+  // لو على تبويب الملخص نطبع جدول الملخص
+  if(!cards.length && !empId){
+    const t = document.querySelector('#mainContent .table-wrap');
+    if(t) cards = [t.closest('.card')];
+  }
+  if(!cards.length){ alert('اعرض المقارنة أولاً'); return; }
+
+  const head = document.getElementById('printHeader').innerHTML;
+  const pages = cards.map(c => {
+    const copy = c.cloneNode(true);
+    copy.querySelectorAll('.no-print, button').forEach(e => e.remove());
+    return `<div class="page"><div class="fit"><div class="brand">${head}</div>${copy.innerHTML}</div></div>`;
+  }).join('');
+
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'position:fixed;left:-9999px;top:0;width:198mm;height:280mm;border:0';
+  document.body.appendChild(frame);
+  const d = frame.contentDocument;
+  d.open();
+  d.write(`<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8"><style>
+    @page{size:A4 portrait;margin:6mm}
+    *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    body{margin:0;font-family:'Segoe UI',Tahoma,sans-serif;font-size:11px;color:#111}
+    .page{width:198mm;height:280mm;overflow:hidden;break-after:page}
+    .page:last-child{break-after:auto}
+    .fit{display:flow-root}
+    .brand{display:flex;justify-content:center;align-items:center;gap:8px;font-size:15px;font-weight:800}
+    .brand img{max-height:30px}
+    .report-header{display:flex;justify-content:space-between;margin:4px 0}
+    .report-name,.card-title{font-size:15px;font-weight:800}
+    .report-summary,.emp-hr-chips{display:flex;flex-wrap:wrap;gap:4px 12px;margin:5px 0}
+    table{width:100%;border-collapse:collapse;font-size:10px}
+    th,td{border:1px solid #bbb;padding:3px 4px;text-align:right;vertical-align:middle}
+    th{background:#f3f4f6}
+    td br{display:none}
+    .muted{color:#666;margin-inline-start:4px}
+    .badge{font-weight:700;white-space:nowrap}
+    .row-match{background:#f0fdf4}.row-warn{background:#fffbeb}
+    .row-error{background:#fef2f2}.row-hr-leave{background:#fef3c7}
+  </style></head><body>${pages}</body></html>`);
+  d.close();
+
+  setTimeout(() => {
+    d.querySelectorAll('.page').forEach(p => {
+      const fit = p.firstElementChild;
+      const z = (p.clientHeight - 8) / fit.scrollHeight;
+      if(z < 1) fit.style.zoom = z;   // نصغّر لحد ما يدخل في صفحة
+    });
+    frame.contentWindow.onafterprint = () => frame.remove();
+    frame.contentWindow.focus();
+    frame.contentWindow.print();
+  }, 400);
+};
 </script>
 </body>
 </html>
