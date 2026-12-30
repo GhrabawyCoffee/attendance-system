@@ -3658,6 +3658,11 @@ function watchMe(uid){
     renderPage();
   }, () => {});
 }
+// البصمة كلها بعيدة عن الجدول بأكتر من 3 ساعات = الموظف اشتغل شيفت تاني
+function otherShift(start, end, pIn, pOut){
+  const far = (a, b) => !!(a && b) && Math.abs(((timeToMins(a) - timeToMins(b) + 2160) % 1440) - 720) > 180;
+  return far(pIn, start) && (!pOut || far(pOut, end));
+}
 function lockScheduleInputs(){
   document.querySelectorAll('.emp-card').forEach(card => {
     const inp = card.querySelector('.f-in'), id = inp?.getAttribute('onchange')?.match(/'([^']+)'/)?.[1];
@@ -3726,6 +3731,7 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   }
   if(!timeIn || !timeOut) return mkDay(dateKey, 'بصمة ناقصة', 0, 0, 0, 0, 0, sh, timeIn, timeOut);
 
+  if(otherShift(sh.start, sh.end, timeIn, timeOut)) sh = { ...sh, start: timeIn }; // ما يتحسبش تأخير على جدول غلط
   const dtIn = dtAt(dateKey, timeIn);
   let dtOut = dtAt(dateKey, timeOut);
   if(dtOut.getTime() < dtIn.getTime()) dtOut = new Date(dtOut.getTime() + 86400000);
@@ -4574,6 +4580,12 @@ function compareDayFull(emp, dateKey, dailyRec, punches){
   }
   // تسجيل الفرع هو الجدول، والإذن بيزحزح الميعاد المطلوب
   const gap = (a, b) => ((timeToMins(a) - timeToMins(b) + 2160) % 1440) - 720;
+  if(otherShift(r.branchIn, r.branchOut, r.punchIn, r.punchOut)){
+    r.level = 'error';
+    r.issues.push('الجدول غلط: البصمة على شيفت تاني، صلّح جدول اليوم');
+    if(!r.punchOut) r.issues.push('بصمة خروج ناقصة');
+    return r;
+  }
   const add = txt => { r.level = 'warn'; r.issues.push(txt); };
   if(!r.branchIn || !r.branchOut) add('الجدول ناقص');
   if(!r.punchIn) add('بصمة دخول ناقصة');
