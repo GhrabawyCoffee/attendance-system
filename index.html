@@ -547,7 +547,7 @@ const isAdm = () => currentUser?.role === 'admin';
 const can = p => isAdm() || (p !== 'admin' && !!currentUser?.perms?.[p]);
 const FN = {};
 const need = (p, names) => names.split(' ').forEach(n => FN[n] = p);
-need('daily_edit','saveCard setStatus saveAll markAllPresent copyFromYesterday autoFillFromPunches');
+need('daily_edit','openSchedImport readSchedFile applySchedImport saveCard setStatus saveAll markAllPresent copyFromYesterday autoFillFromPunches');
 need('autofill','autoFillFromPunches');
 need('hr_edit','openHrModal saveHrTransaction editHrTransaction');
 need('hr_del','deleteHrTransaction');
@@ -1225,6 +1225,7 @@ function renderDaily(){
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         ${autoFillBtn}
+        <button class="btn btn-outline btn-sm" onclick="openSchedImport('${bId}')">📄 رفع جدول Excel</button>
         <button class="btn btn-outline btn-sm" onclick="markAllPresent('${bId}','${date}')">✅ الكل حاضر</button>
         <button class="btn btn-outline btn-sm" onclick="copyFromYesterday('${bId}','${date}')">📋 نسخ من الأمس</button>
         <button class="btn btn-whatsapp btn-sm" onclick="shareDailyWhatsApp('${bId}','${date}')">📤 واتساب</button>
@@ -1531,6 +1532,204 @@ async function copyFromYesterday(bId, date){
     card.dataset.marked = '1';
   }
   await saveAll(bId, date);
+}
+
+// ===== رفع جدول الأسبوع من Excel =====
+let schedImp = null;
+const SI_WORDS = { leave:'أجازة', absent:'غياب', mission:'مهمة' };
+const siDigits = v => String(v ?? '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).trim();
+const siStatus = v => { const t = norm(v); return /اجاز|راحه|off/.test(t) ? 'leave' : /غياب|غايب/.test(t) ? 'absent' : /مهمه|ماموريه/.test(t) ? 'mission' : ''; };
+// ساعة من الشيت: 3 أو 15:30 أو 9 ص أو وقت Excel
+function siTime(v){
+  if(typeof v === 'number' && v > 0 && v < 1){ const t = Math.round(v*1440); return { h:Math.floor(t/60), m:t%60, fixed:true }; }
+  const x = siDigits(v).match(/^(\d{1,2})(?:[:.](\d{1,2}))?\s*(ص|م|am|pm)?$/i);
+  if(!x || +x[1] > 23 || +(x[2]||0) > 59) return null;
+  let h = +x[1]; const m = +(x[2]||0), ap = (x[3]||'').toLowerCase();
+  if(ap === 'م' || ap === 'pm') h = h%12 + 12;
+  if(ap === 'ص' || ap === 'am') h = h%12;
+  return { h, m, fixed: !!ap || h > 12 || h === 0 };
+}
+// من غير ص/م: البداية 7-11 الصبح، 12 الضهر، 1-6 بعد الضهر. والنهاية اللي تطلّع الشيفت أقرب لـ 9 ساعات
+function siRange(a, b){
+  const s = siTime(a), e = siTime(b);
+  if(!s || !e) return null;
+  const sh = !s.fixed && s.h >= 1 && s.h <= 6 ? s.h + 12 : s.h;
+  const start = sh*60 + s.m;
+  const dur = h => (h*60 + e.m - start + 1440) % 1440;
+  const eh = e.fixed ? e.h : [e.h % 12, e.h % 12 + 12].sort((x,y) => Math.abs(dur(x)-540) - Math.abs(dur(y)-540))[0];
+  const f = (h,m) => String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0');
+  return f(sh, s.m) + '-' + f(eh, e.m);
+}
+function siDate(v){
+  if(typeof v === 'number' && v > 40000){ const d = new Date(Math.round((v - 25569)*86400000)); return { d:d.getUTCDate(), m:d.getUTCMonth()+1, y:d.getUTCFullYear() }; }
+  const x = siDigits(v).match(/(\d{1,2})\s*[\/\-.]\s*(\d{1,2})(?:\s*[\/\-.]\s*(\d{2,4}))?/);
+  if(!x || +x[1] < 1 || +x[1] > 31 || +x[2] < 1 || +x[2] > 12) return null;
+  return { d:+x[1], m:+x[2], y: x[3] ? (+x[3] < 100 ? 2000 + +x[3] : +x[3]) : 0 };
+}
+// السنة مش مكتوبة: بناخد أقرب سنة للنهارده
+function siKey(p){
+  const now = new Date();
+  const years = p.y ? [p.y] : [-1,0,1].map(k => now.getFullYear()+k);
+  const list = years.map(y => new Date(y, p.m-1, p.d)).sort((a,b) => Math.abs(a-now) - Math.abs(b-now));
+  return localKey(list[0]);
+}
+function parseSchedule(rows){
+  const h = rows.findIndex(r => r.some(c => norm(c) === norm('السبت')) && r.some(c => norm(c) === norm('الأحد')));
+  if(h < 0) throw new Error('مش لاقي صف أيام الأسبوع (السبت، الأحد ...)');
+  const cols = [];
+  Array.from(rows[h]).forEach((c, i) => { const dow = DAYS.findIndex(d => norm(d) === norm(c)); if(dow >= 0) cols.push({ dow, i }); });
+  const nameCol = Array.from(rows[h]).findIndex(c => norm(c).includes('اسم'));
+  if(nameCol < 0) throw new Error('مش لاقي عمود اسم الموظف');
+  let from = null, to = null, title = '';
+  rows.slice(0, h).forEach(r => {
+    const label = norm(r.join(' '));
+    if(label.includes(norm('لفرع'))) title = r.filter(Boolean).join(' ').trim();
+    const found = r.map(siDate).find(Boolean);
+    if(!found) return;
+    if(label.includes(norm('من تاريخ'))) from = found;
+    else if(label.includes(norm('الى تاريخ'))) to = found;
+  });
+  const people = [];
+  rows.slice(h+1).forEach(r => {
+    const name = String(r[nameCol] ?? '').trim();
+    if(!name || norm(name) === norm('من')) return;
+    const days = {};
+    cols.forEach(({dow, i}) => {
+      const a = r[i] ?? '', b = r[i+1] ?? '';
+      const st = siStatus(a) || siStatus(b);
+      if(st) days[dow] = SI_WORDS[st];
+      else if(String(a).trim() || String(b).trim()) days[dow] = siRange(a, b) || ('؟ ' + a + ' ' + b);
+    });
+    if(Object.keys(days).length) people.push({ name, days });
+  });
+  if(!people.length) throw new Error('مفيش مواعيد في الملف');
+  const fromKey = from ? siKey(from) : '';
+  return { title, fromKey, toKey: to ? siKey(to) : '', people };
+}
+function siDates(fromKey, toKey){
+  const out = [], d = new Date(fromKey + 'T00:00:00');
+  for(let i=0; i<7; i++){
+    const key = localKey(d);
+    out.push(key); d.setDate(d.getDate()+1);
+    if(toKey && toKey >= fromKey && key >= toKey) break;
+  }
+  return out;
+}
+function siMatch(people, emps){
+  const words = n => String(n).trim().split(/\s+/).map(norm);
+  const used = new Set();
+  people.forEach(p => {
+    const same = emps.filter(e => norm(e.name) === norm(p.name));
+    if(same.length === 1){ p.empId = same[0].id; used.add(p.empId); }
+  });
+  people.filter(p => !p.empId).forEach(p => {
+    const a = words(p.name);
+    const near = emps.filter(e => { if(used.has(e.id)) return false; const b = words(e.name); const [s,l] = a.length <= b.length ? [a,b] : [b,a]; return s.length >= 2 && s.every((w,i) => l[i] === w); });
+    if(near.length === 1){ p.empId = near[0].id; p.guess = true; used.add(p.empId); }
+  });
+}
+function openSchedImport(bId){
+  schedImp = { bId };
+  showModal(`<div class="modal-header">📄 رفع جدول Excel: ${esc(branchName(bId))}</div>
+    <div class="field"><label>ملف الجدول</label><input type="file" accept=".xls,.xlsx" onchange="readSchedFile(event)"></div>
+    <div class="modal-actions"><button class="btn btn-outline" onclick="closeModal()">إلغاء</button></div>`);
+}
+async function readSchedFile(ev){
+  const file = ev.target.files[0]; if(!file) return;
+  try {
+    const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type:'array', codepage:1256 });
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header:1, raw:true, defval:'' });
+    Object.assign(schedImp, parseSchedule(rows));
+    const emps = DB.employees.filter(e => e.branchId === schedImp.bId && e.active !== false);
+    siMatch(schedImp.people, emps);
+    renderSchedPreview();
+  } catch(e){ alert('❌ ' + e.message); ev.target.value = ''; }
+}
+function renderSchedPreview(){
+  const { bId, title, fromKey, toKey, people } = schedImp;
+  const emps = DB.employees.filter(e => e.branchId === bId && e.active !== false).sort((a,b) => a.name.localeCompare(b.name,'ar'));
+  const dates = fromKey ? siDates(fromKey, toKey) : [];
+  const head = dates.map(k => `<th>${dayName(k)}<br><small dir="ltr">${k.slice(8)}/${k.slice(5,7)}/${k.slice(0,4)}</small></th>`).join('');
+  const body = people.map((p, n) => `<tr>
+    <td>${esc(p.name)}${p.guess ? ' <b title="تطابق تقريبي">⚠️</b>' : ''}<br>
+      <select onchange="setSchedEmp(${n}, this.value)" style="min-width:150px"><option value="">— مش هيترفع —</option>
+      ${emps.map(e => `<option value="${e.id}" ${p.empId === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></td>
+    ${dates.map(k => { const dow = new Date(k+'T00:00:00').getDay(); return `<td><input type="text" dir="auto" value="${esc(p.days[dow] || '')}" onchange="setSchedCell(${n}, ${dow}, this.value)" style="width:105px"></td>`; }).join('')}
+  </tr>`).join('');
+  showModal(`<div class="modal-header">📄 راجع الجدول قبل الحفظ: ${esc(branchName(bId))}</div>
+    ${title ? `<div class="muted">${esc(title)}</div>` : ''}
+    <div class="field" style="max-width:220px"><label>أول يوم في الجدول</label><input type="date" value="${fromKey}" onchange="setSchedFrom(this.value)"></div>
+    <div class="muted">المواعيد بنظام 24 ساعة. تقدر تعدّل أي خانة: 09:00-18:00 أو أجازة أو غياب أو مهمة، والفاضية ما بتتحفظش. ⚠️ يعني الاسم مش مطابق بالظبط.</div>
+    <div class="table-wrap mt-3"><table><thead><tr><th>الموظف</th>${head}</tr></thead><tbody>${body}</tbody></table></div>
+    <div class="modal-actions"><button class="btn btn-success" onclick="applySchedImport()" ${dates.length ? '' : 'disabled'}>💾 حفظ الجدول</button>
+    <button class="btn btn-outline" onclick="closeModal()">إلغاء</button></div>`);
+  document.querySelector('.modal').style.maxWidth = '1150px';
+}
+function setSchedFrom(v){ schedImp.fromKey = v; schedImp.toKey = ''; renderSchedPreview(); }
+function setSchedEmp(n, id){ schedImp.people[n].empId = id; schedImp.people[n].guess = false; }
+function setSchedCell(n, dow, v){ schedImp.people[n].days[dow] = v.trim(); }
+function siCell(v){
+  const t = siDigits(v);
+  if(siStatus(t)) return { status: siStatus(t), timeIn:'', timeOut:'' };
+  const x = t.split(/\s*(?:-|–|الى|إلى)\s*/);
+  if(x.length !== 2) return null;
+  const a = siTime(x[0]), b = siTime(x[1]);
+  if(!a || !b) return null;
+  // المكتوب بصيغة 09:00 بيتاخد زي ما هو
+  const full = y => /^\d{1,2}:\d{2}$/.test(y);
+  const range = full(x[0]) && full(x[1])
+    ? [a,b].map(o => String(o.h).padStart(2,'0') + ':' + String(o.m).padStart(2,'0'))
+    : siRange(x[0], x[1]).split('-');
+  return range[0] === range[1] ? null : { status:'present', timeIn:range[0], timeOut:range[1] };
+}
+async function applySchedImport(){
+  const { bId, fromKey, toKey, people } = schedImp;
+  const chosen = people.filter(p => p.empId);
+  if(!chosen.length){ alert('اختار الموظفين الأول'); return; }
+  if(new Set(chosen.map(p => p.empId)).size !== chosen.length){ alert('فيه موظف متختار لأكتر من صف'); return; }
+  const dates = siDates(fromKey, toKey);
+  const cells = [], bad = [];
+  chosen.forEach(p => dates.forEach(dateKey => {
+    const v = p.days[new Date(dateKey+'T00:00:00').getDay()];
+    if(!v) return;
+    const c = siCell(v);
+    if(c) cells.push({ empId: p.empId, dateKey, ...c });
+    else bad.push(`${p.name} (${dayName(dateKey)}): ${v}`);
+  }));
+  if(bad.length){ alert('صحّح الخانات دي الأول:\n' + bad.join('\n')); return; }
+  if(!cells.length){ alert('مفيش حاجة تتحفظ'); return; }
+  showLoader(true);
+  try {
+    await ensureSince(dates[0]);
+    const find = c => DB.daily.find(d => d.branchId === bId && d.empId === c.empId && d.dateKey === c.dateKey);
+    const locked = cells.filter(c => isLocked(find(c)) && !canEditSched(c.dateKey, bId));
+    const save = cells.filter(c => !locked.includes(c));
+    const replaced = save.filter(find).length;
+    if(!save.length){ alert('كل الأيام دي جدولها مقفول'); return; }
+    if(!confirm(`هيتحفظ ${save.length} يوم${replaced ? `، منهم ${replaced} متسجلين قبل كده وهيتغيروا` : ''}${locked.length ? `\nو ${locked.length} يوم مقفولين مش هيتغيروا` : ''}. متابعة؟`)) return;
+    for(let i=0; i<save.length; i+=400){
+      const batch = writeBatch(db);
+      save.slice(i, i+400).forEach(c => {
+        const old = find(c);
+        const { id, ...rest } = old || {};
+        const emp = DB.employees.find(e => e.id === c.empId);
+        batch.set(old ? doc(db, 'daily', id) : doc(collection(db, 'daily')), {
+          permType:'none', permKind:'', permHours:0, notes:'', ...rest,
+          ...c, branchId: bId,
+          shiftId: old?.shiftId || emp?.shiftId || getBranch(bId)?.defaultShiftId || '',
+          confirmed: true, updatedBy: currentUser.name, updatedAt: Date.now(),
+          scheduleAt: old?.scheduleAt || (c.timeIn && c.timeOut ? Date.now() : 0)
+        });
+      });
+      await batch.commit();
+    }
+    writeLog('رفع جدول', 'daily', { dateKey: dates[0] }, branchName(bId) + ' — ' + save.length + ' يوم');
+    await loadAll();
+    UI.dailyDate = dates[0];
+    closeModal(); renderPage();
+    alert(`✅ اتحفظ ${save.length} يوم`);
+  } catch(e){ alert('خطأ في الحفظ: ' + e.message); }
+  finally { showLoader(false); }
 }
 
 const AR_DIGITS = ['٠','١','٢','٣','٤','٥','٦','٧','٨','٩'];
@@ -5257,6 +5456,7 @@ const api = {
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
   setDailyBranch, setDailyDate, setDailyFilter, setStatus, saveCard, saveAll, copyFromYesterday, togglePermField, markAllPresent,
+  openSchedImport, readSchedFile, applySchedImport, setSchedFrom, setSchedEmp, setSchedCell,
   setDailySearch, setEmpSearch, setUpSearch, setUpBranchFilter, autoFillFromPunches,
   handleUpload, genRank, exportRank, genPerms, exportPerms, printPerms, generateReport, exportReport, viewBranchToday,
   transferEmp, confirmTransfer, deactivateEmp, confirmDeactivate, reactivateEmp,
