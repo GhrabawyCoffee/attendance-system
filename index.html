@@ -538,7 +538,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const auth2 = getAuth(initializeApp(firebaseConfig, 'creator'));
 const toEmail = u => u.includes('@') ? u : u.toLowerCase() + '@attendance.local';
-const PERMS = { sched_edit:'تعديل الجدول بعد الحفظ', perm_extra:'تجاوز حد الأذونات (3 في الشهر)', daily_view:'عرض التسجيل اليومي', daily_edit:'تسجيل وتعديل اليومي', autofill:'ملء تلقائي من البصمة', punch_read:'رؤية أوقات البصمة',
+const PERMS = { sched_edit:'تعديل الجدول بعد الحفظ', perm_extra:'تجاوز حد الأذونات (العدد من صفحة التحكم)', daily_view:'عرض التسجيل اليومي', daily_edit:'تسجيل وتعديل اليومي', autofill:'ملء تلقائي من البصمة', punch_read:'رؤية أوقات البصمة',
   hr_view:'عرض السلف والجزاءات', hr_edit:'إضافة وتعديل السلف', hr_del:'حذف السلف', upload:'رفع البصمة',
   reports_view:'التقارير وسجل الموظف', export:'تصدير وطباعة وإرسال', compare_view:'المقارنة',
   emp_view:'عرض الموظفين', emp_edit:'إضافة وتعديل ونقل الموظفين', emp_del:'حذف الموظفين',
@@ -721,7 +721,7 @@ function writeLog(action, col, data = {}, extra = ''){
     action, col, info: [who, data.dateKey || data.date || '', extra].filter(Boolean).join(' — ') })
     .catch(e => console.warn('log', e));
 }
-const findRec = (col, id) => (DB[col] || []).find(x => x.id === id) || {};
+const findRec = (col, id) => (Array.isArray(DB[col]) ? DB[col].find(x => x.id === id) : DB[col]) || {};
 async function fsAdd(n, data){
   writeLog('إضافة', n, data);
   const r = await addDoc(collection(db, n), data);
@@ -888,21 +888,56 @@ function enterApp(){
   updatePrintBranding();
 }
 function toggleSidebar(){ $('sidebar').classList.toggle('open'); }
+// ===== صفحة التحكم: قيم يغيرها الأدمن =====
+let LOCK_MIN = 5, MAX_SHIFT_H = 16, OTHER_H = 3;
+const CTL_NUMS = [['permLimit','عدد الأذونات لكل موظف في الشهر',3,0,31],['lockMin','دقايق التعديل قبل قفل الجدول',5,1,1440],
+  ['maxShiftH','أقصى ساعات بين الدخول والخروج',16,8,23],['otherH','فرق الساعات اللي يعتبر الجدول غلط',3,1,8]];
+const PERM_DEF = { ...PERM };
+const ctlVal = k => DB.settings?.ctl?.[k] ?? CTL_NUMS.find(c => c[0] === k)[2];
+function applyControls(){
+  PERM_LIMIT = ctlVal('permLimit'); LOCK_MIN = ctlVal('lockMin'); MAX_SHIFT_H = ctlVal('maxShiftH'); OTHER_H = ctlVal('otherH');
+  Object.assign(PERM, PERM_DEF, DB.settings?.ctl?.perm || {});
+}
+function renderControl(){
+  if(!isAdm()) return '';
+  const c = DB.settings?.ctl || {};
+  const field = (label, attrs) => `<div class="field"><label>${label}</label><input ${attrs}></div>`;
+  const box = (title, body) => `<div class="card" style="margin-bottom:14px"><div class="card-title">${title}</div><div class="form-row mt-3" style="flex-wrap:wrap">${body}</div></div>`;
+  return box('أرقام وقواعد', CTL_NUMS.map(([k,label,,min,max]) => field(label, `type="number" min="${min}" max="${max}" data-num="${k}" value="${ctlVal(k)}"`)).join(''))
+    + box('أسماء أنواع الأذونات', Object.keys(PERM_DEF).map(k => field(PERM_DEF[k], `data-perm="${k}" value="${esc(c.perm?.[k] || '')}" placeholder="${PERM_DEF[k]}"`)).join(''))
+    + box('أسماء الصفحات', pages().map(p => field(p.def, `data-page="${p.id}" value="${esc(c.pages?.[p.id] || '')}" placeholder="${p.def}"`)).join(''))
+    + `<button class="btn btn-primary" onclick="saveControl()">حفظ</button> <button class="btn btn-outline" onclick="saveControl(true)">رجّع الأصلي</button>`;
+}
+async function saveControl(reset){
+  if(!isAdm()) return;
+  const ctl = {};
+  if(!reset){
+    for(const i of document.querySelectorAll('[data-num]')){
+      const v = Number(i.value);
+      if(!Number.isInteger(v) || v < +i.min || v > +i.max){ alert(i.previousElementSibling.textContent + ': من ' + i.min + ' لـ ' + i.max); return; }
+      ctl[i.dataset.num] = v;
+    }
+    ['perm','page'].forEach(kind => { const o = {}; document.querySelectorAll(`[data-${kind}]`).forEach(i => { const v = i.value.trim(); if(v) o[i.dataset[kind]] = esc(v); }); ctl[kind === 'page' ? 'pages' : 'perm'] = o; });
+  } else if(!confirm('ترجع كل القيم للأصلي؟')) return;
+  try { await saveMaintenanceSettings({ ctl }); applyControls(); buildNav(); renderPage(); alert('✅ تم الحفظ'); }
+  catch(e){ alert('❌ ' + e.message); }
+  finally { showLoader(false); }
+}
 function pages(){
   return [['dashboard','📊','الرئيسية','dash'],['daily','📅','التسجيل اليومي','daily_view'],['hr','💼','السلف والجزاءات','hr_view'],
     ['settings','⚙️','الإعدادات',''],['uploads','📥','رفع البصمة','upload'],['reports','📈','التقارير','reports_view'],
-    ['employee','👤','سجل الموظف','reports_view'],['rank','🏆','تقييم الفروع','reports_view'],['perms','📝','تقرير الأذونات','reports_view'],['employees','🧑‍💼','الموظفين','emp_view'],['compare','🔍','المقارنة','compare_view'],['calc','⚖️','الحسابات','calc'],['logs','🧾','سجل التعديلات','logs']]
+    ['employee','👤','سجل الموظف','reports_view'],['rank','🏆','تقييم الفروع','reports_view'],['perms','📝','تقرير الأذونات','reports_view'],['employees','🧑‍💼','الموظفين','emp_view'],['compare','🔍','المقارنة','compare_view'],['calc','⚖️','الحسابات','calc'],['logs','🧾','سجل التعديلات','logs'],['control','🎛️','التحكم','@adm']]
     .filter(x => x[0] === 'dashboard' || (x[3] ? can(x[3]) : ['branches','shifts','holidays','brand'].some(can)))
-    .map(x => ({ id:x[0], icon:x[1], label:x[2] }));
+    .map(x => ({ id:x[0], icon:x[1], def:x[2], label: DB.settings?.ctl?.pages?.[x[0]] || x[2] }));
 }
-const NAV_GROUPS = [['التشغيل',['dashboard','daily','uploads','compare']],['الموارد البشرية',['employees','hr','employee','reports','perms','rank']],['الإدارة',['calc','logs','settings']]];
+const NAV_GROUPS = [['التشغيل',['dashboard','daily','uploads','compare']],['الموارد البشرية',['employees','hr','employee','reports','perms','rank']],['الإدارة',['calc','logs','settings','control']]];
 const NAV_ICONS = {
   dashboard:'M3 11l9-8 9 8M5 10v10h14V10', daily:'M4 6h16v15H4zM4 10h16M8 3v4M16 3v4M9 15l2 2 4-4',
   uploads:'M12 16V4M7 9l5-5 5 5M4 20h16', compare:'M7 4v16M17 4v16M3 8l4-4 4 4M13 16l4 4 4-4',
   employees:'M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-4 3-6 7-6s7 2 7 6M16 4a4 4 0 010 7M18 15c3 .5 4 2.5 4 6',
   hr:'M3 7h18v13H3zM9 7V4h6v3M3 13h18', employee:'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c0-4 4-6 8-6s8 2 8 6',
   reports:'M4 20V10M10 20V4M16 20v-7M22 20H2', perms:'M6 3h12v18H6zM9 8h6M9 12h6M9 16h3', rank:'M8 4h8v6a4 4 0 01-8 0zM8 6H4c0 3 1 5 4 5M16 6h4c0 3-1 5-4 5M12 14v5M8 21h8', calc:'M5 3h14v18H5zM8 7h8M8 12h2M14 12h2M8 17h2M14 17h2',
-  logs:'M6 3h9l4 4v14H6zM9 12h7M9 16h7', settings:'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4'
+  logs:'M6 3h9l4 4v14H6zM9 12h7M9 16h7', control:'M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2', settings:'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4'
 };
 function buildNav(){
   const items = pages();
@@ -943,11 +978,12 @@ function getCurrentPrintBranch(){
 }
 function readLocalBackup(){ try { return +localStorage.getItem('lastBackup') || 0; } catch(e){ return 0; } }
 function renderPage(){
+  applyControls();
   assignWorkDays();
   setTimeout(lockScheduleInputs, 50);
-  const titles = { rank:'تقييم الفروع', perms:'تقرير الأذونات', employees:'الموظفين', dashboard:'الرئيسية', daily:'التسجيل اليومي', hr:'💼 السلف والجزاءات', settings:'الإعدادات', uploads:'رفع البصمة', reports:'التقارير', employee:'سجل الموظف', compare:'🔍 المقارنة', calc:'⚖️ الحسابات', logs:'🧾 سجل التعديلات' };
-  $('pageTitle').textContent = titles[activePage] || '';
-  const content = { rank: renderRank, perms: renderPerms, employees: () => `<div class="card">${renderEmployeesTab()}</div>`, dashboard: renderDashboard, daily: renderDaily, hr: renderHr, settings: renderSettings, uploads: renderUploads, reports: renderReports, employee: renderEmployeeHistory, compare: renderCompare, calc: renderCompareSettingsTab, logs: renderLogs };
+  const titles = { control:'التحكم', rank:'تقييم الفروع', perms:'تقرير الأذونات', employees:'الموظفين', dashboard:'الرئيسية', daily:'التسجيل اليومي', hr:'💼 السلف والجزاءات', settings:'الإعدادات', uploads:'رفع البصمة', reports:'التقارير', employee:'سجل الموظف', compare:'🔍 المقارنة', calc:'⚖️ الحسابات', logs:'🧾 سجل التعديلات' };
+  $('pageTitle').innerHTML = DB.settings?.ctl?.pages?.[activePage] || titles[activePage] || '';
+  const content = { control: renderControl, rank: renderRank, perms: renderPerms, employees: () => `<div class="card">${renderEmployeesTab()}</div>`, dashboard: renderDashboard, daily: renderDaily, hr: renderHr, settings: renderSettings, uploads: renderUploads, reports: renderReports, employee: renderEmployeeHistory, compare: renderCompare, calc: renderCompareSettingsTab, logs: renderLogs };
   let banner = '';
   if(DB.settings?.maintenance){
     banner = `<div class="alert alert-danger" style="margin-bottom:16px;font-size:14px">
@@ -1276,7 +1312,7 @@ function saveCard(empId){
   }, 500);
 }
 
-const PERM_LIMIT = 3;
+let PERM_LIMIT = 3;
 const permCount = (empId, dateKey) => DB.daily.filter(d => d.empId === empId && d.dateKey !== dateKey && d.dateKey.slice(0,7) === dateKey.slice(0,7) && d.permType && d.permType !== 'none').length;
 function permBlock(empId, dateKey){
   const old = DB.daily.find(d => d.empId === empId && d.dateKey === dateKey);
@@ -3605,7 +3641,7 @@ function assignWorkDays(){
     const isIn = /in/i.test(p.status||''), isOut = /out/i.test(p.status||'');
     let s = open.get(p.empId);
     // الشيفت المفتوح بيخلص بعد 16 ساعة، أو لو فيه دخول جديد بعد الخروج بأكتر من 4 ساعات
-    if(s && (p.timeMs - s.start > 16*H || (isIn && s.out && p.timeMs - s.out > 4*H))) s = null;
+    if(s && (p.timeMs - s.start > MAX_SHIFT_H*H || (isIn && s.out && p.timeMs - s.out > 4*H))) s = null;
     if(s){ p.dateKey = s.key; if(isOut) s.out = p.timeMs; return; }
     p.dateKey = bySchedule(emp, p.timeMs, !isOut, !isIn) || localKey(new Date(isIn ? p.timeMs : p.timeMs - 5*H));
     if(!isOut) open.set(p.empId, { start: p.timeMs, key: p.dateKey }); else open.delete(p.empId);
@@ -3660,7 +3696,7 @@ function watchMe(uid){
 }
 // البصمة كلها بعيدة عن الجدول بأكتر من 3 ساعات = الموظف اشتغل شيفت تاني
 function otherShift(start, end, pIn, pOut){
-  const far = (a, b) => !!(a && b) && Math.abs(((timeToMins(a) - timeToMins(b) + 2160) % 1440) - 720) > 180;
+  const far = (a, b) => !!(a && b) && Math.abs(((timeToMins(a) - timeToMins(b) + 2160) % 1440) - 720) > OTHER_H*60;
   return far(pIn, start) && (!pOut || far(pOut, end));
 }
 function lockScheduleInputs(){
@@ -3671,7 +3707,7 @@ function lockScheduleInputs(){
     card.querySelectorAll('.f-in, .f-out').forEach(i => i.parentElement.querySelectorAll('select, input').forEach(x => { x.disabled = true; x.title = 'الجدول مقفول'; }));
   });
 }
-const isLocked = old => !!(old?.timeIn && old?.timeOut && Date.now() - (old.scheduleAt || 0) > 5*60000);
+const isLocked = old => !!(old?.timeIn && old?.timeOut && Date.now() - (old.scheduleAt || 0) > LOCK_MIN*60000);
 function calcDay(emp, dateKey, dailyRec, punches, branchId){
   if(isHoliday(dateKey)){
     const worked = offWork('عمل في إجازة', emp, dateKey, dailyRec, punches, branchId || emp.branchId);
@@ -5216,7 +5252,7 @@ async function changeMaintenancePassword(){
 }
 
 const api = {
-  saveCalcRule, deleteCalcRule, loadLogs, setCalcOption, applyRole, editUser, saveUser, deleteUser, openSched, saveSched, confirmUpload, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
+  saveCalcRule, deleteCalcRule, loadLogs, setCalcOption, applyRole, editUser, saveUser, deleteUser, saveControl, openSched, saveSched, confirmUpload, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
