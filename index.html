@@ -661,29 +661,28 @@ function dtAt(dateKey, timeStr){
   const [hh,mm] = String(timeStr||'00:00').split(':').map(Number);
   return new Date(y, m-1, d, hh||0, mm||0, 0, 0);
 }
-function parseDate(str){
-  if(!str) return null;
-  let s = String(str).trim();
-  const isPM = s.includes('م') || s.toUpperCase().includes('PM');
-  const isAM = s.includes('ص') || s.toUpperCase().includes('AM');
-  s = s.replace(/[صم]/g,'').trim();
-  const parts = s.split(/\s+/);
-  if(parts.length >= 2){
-    const dp = parts[0].split(/[\/\-\.]/);
-    const tp = parts[1].split(':');
-    if(dp.length === 3 && tp.length >= 2){
-      let d = parseInt(dp[0],10), m = parseInt(dp[1],10)-1, y = parseInt(dp[2],10);
-      if(y < 100) y += 2000;
-      let h = parseInt(tp[0],10), mn = parseInt(tp[1],10), sec = tp[2]?parseInt(tp[2],10):0;
-      if(isPM && h < 12) h += 12;
-      else if(isAM && h === 12) h = 0;
-      const dt = new Date(y, m, d, h, mn, sec);
-      if(!isNaN(dt.getTime())) return dt;
-    }
+function parseDate(v){
+  if(v === null || v === undefined || v === '') return null;
+  if(typeof v === 'number'){ // خلية تاريخ حقيقية في Excel
+    const o = XLSX.SSF.parse_date_code(v);
+    return o ? new Date(o.y, o.m-1, o.d, o.H, o.M, Math.floor(o.S)) : null;
   }
-  const dt = new Date(s);
-  return isNaN(dt.getTime()) ? null : dt;
+  const s = String(v).replace(/[٠-٩]/g, c => c.charCodeAt(0) - 1632).replace(/[\u200e\u200f]/g,'').trim();
+  const x = s.match(/^(\d{1,4})[\/\-.](\d{1,2})[\/\-.](\d{1,4})[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(ص|م|am|pm)?/i);
+  if(!x) return null;
+  let d = +x[1], m = +x[2], y = +x[3];
+  if(x[1].length === 4){ y = +x[1]; d = +x[3]; }
+  else if(m > 12) [d, m] = [m, d]; // مكتوب شهر/يوم
+  if(y < 100) y += 2000;
+  let h = +x[4]; const ap = (x[7] || '').toLowerCase();
+  if((ap === 'م' || ap === 'pm') && h < 12) h += 12;
+  if((ap === 'ص' || ap === 'am') && h === 12) h = 0;
+  const dt = new Date(y, m-1, d, h, +x[5], +(x[6] || 0));
+  return dt.getMonth() === m-1 && dt.getDate() === d && h < 24 ? dt : null;
 }
+// اتجاه البصمة: المحسوب من ترتيب اليوم، ولو مش محسوب من عمود الحالة
+function isInP(p){ return p.dir !== undefined ? p.dir === 'in' : /in|دخول/i.test(p.status||''); }
+function isOutP(p){ return p.dir !== undefined ? p.dir === 'out' : /out|خروج/i.test(p.status||''); }
 async function hashNew(pass){
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass),
@@ -762,7 +761,9 @@ async function fsRestore(n, items){
 function getEmpHrForPeriod(empId, from, to){
   return DB.hr.filter(h => {
     if(h.empId !== empId) return false;
-    if(from && h.date < from) return false;
+    // الأجازة تدخل في الفترة لو أي يوم منها جواها
+    const end = h.type === 'leave' ? (h.endDate || h.date) : h.date;
+    if(from && end < from) return false;
     if(to && h.date > to) return false;
     return true;
   }).sort((a,b) => a.date.localeCompare(b.date));
@@ -780,8 +781,9 @@ function getEmpHrSummary(empId, from, to){
     else if(h.type === 'penalty'){ summary.penaltyTotal += num(h.amount); summary.penaltyCount++; }
     else if(h.type === 'leave'){
       summary.leaveCount++;
-      const s = new Date(h.date + 'T00:00:00');
-      const e = new Date((h.endDate || h.date) + 'T00:00:00');
+      const s = new Date((from && h.date < from ? from : h.date) + 'T00:00:00');
+      const end = h.endDate || h.date;
+      const e = new Date((to && end > to ? to : end) + 'T00:00:00');
       const diff = Math.round((e - s) / 86400000) + 1;
       summary.leaveDays += Math.max(0, diff);
     }
@@ -1178,7 +1180,8 @@ function renderDaily(){
         </span>
       </div>
 
-      <div class="status-buttons">
+      ${status === 'absent' && DB.punches.some(p => p.empId === e.id && p.dateKey === date) ? '<div style="color:var(--danger);font-weight:700">⚠️ باصم ومتسجل غياب، راجعه</div>' : ''}
+<div class="status-buttons">
         <button type="button" class="status-btn ${status === 'present' ? 'active' : ''}" data-status="present" onclick="setStatus('${e.id}','present')">✅ حاضر</button>
         <button type="button" class="status-btn ${status === 'absent' ? 'active' : ''}" data-status="absent" onclick="setStatus('${e.id}','absent')">❌ غائب</button>
         <button type="button" class="status-btn ${status === 'leave' ? 'active' : ''}" data-status="leave" onclick="setStatus('${e.id}','leave')">🏖️ أجازة</button>
@@ -1401,8 +1404,8 @@ async function autoFillFromPunches(bId, date){
     if(!empPunches.length) return;
     const card = document.querySelector(`.emp-card[data-empid="${e.id}"]`);
     if(!card) return;
-    const cin = empPunches.find(p => /in/i.test(p.status||'')) || empPunches[0];
-    const couts = empPunches.filter(p => /out/i.test(p.status||''));
+    const cin = empPunches.find(p => isInP(p)) || empPunches.find(p => !isOutP(p));
+    const couts = empPunches.filter(p => isOutP(p));
     const cout = couts.length ? couts[couts.length-1] : null;
     const statusBtn = card.querySelector('.status-btn[data-status="present"]');
     if(statusBtn){
@@ -1751,7 +1754,7 @@ function arTime(hm){
 }
 function fmtMinsAr(m){ return arNum(fmtMins(m)); }
 
-const NON_PRESENT = ['غياب','أجازة','مهمة','بصمة ناقصة','أجازة رسمية','راحة'];
+const NON_PRESENT = ['غياب','أجازة','مهمة','بصمة ناقصة','أجازة رسمية','راحة','محتاج مراجعة'];
 
 function renderHr(){
   const isAdmin = !currentUser.branchId;
@@ -1781,7 +1784,9 @@ function renderHr(){
   const branchEmps = DB.employees.filter(e => e.branchId === bId).sort((a,b) => a.name.localeCompare(b.name,'ar'));
   let allList = DB.hr.filter(h => {
     if(!branchEmps.some(e => e.id === h.empId)) return false;
-    if(from && h.date < from) return false;
+    // الأجازة تدخل في الفترة لو أي يوم منها جواها
+    const end = h.type === 'leave' ? (h.endDate || h.date) : h.date;
+    if(from && end < from) return false;
     if(to && h.date > to) return false;
     return true;
   }).sort((a,b) => b.date.localeCompare(a.date));
@@ -2097,7 +2102,7 @@ function buildDailyWhatsAppText(bId, date){
     if(day.status === 'غياب') absent++;
     else if(day.status === 'أجازة') leave++;
     else if(day.status === 'مهمة') mission++;
-    else if(day.status === 'بصمة ناقصة') incomplete++;
+    else if(day.status === 'بصمة ناقصة' || day.status === 'محتاج مراجعة') incomplete++;
     else present++;
     let line = e.name;
     if(!NON_PRESENT.includes(day.status) && day.timeIn && day.timeOut){
@@ -3001,7 +3006,7 @@ function submitAddBranch(){}
 const ROLES = {
   'مدير فرع':'daily_view daily_edit hr_view hr_edit reports_view export',
   'مسجل حضور':'daily_view daily_edit',
-  'موارد بشرية':'daily_view hr_view hr_edit hr_del emp_view emp_edit reports_view export holidays punch_read',
+  'موارد بشرية':'daily_view daily_edit sched_edit hr_view hr_edit hr_del emp_view emp_edit reports_view export holidays punch_read',
   'محاسب':'hr_view reports_view compare_view export',
   'مسؤول البصمة':'upload reports_view compare_view',
   'مشاهدة فقط':'dash daily_view hr_view reports_view compare_view emp_view'
@@ -3656,14 +3661,15 @@ async function handleUpload(ev){
   if(!bId){ alert('اختر الفرع'); return; }
   showLoader(true);
   try {
-    const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type:'array', codepage:1256 });
+    const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type:'array', codepage:1256, raw:true });
     const people = new Map(); let badRows = 0, minDate = '';
-    XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { raw:false }).forEach(r => {
+    XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { raw:true }).forEach(r => {
       const code = String(r['No.'] ?? r['Code'] ?? r['ID'] ?? r['كود'] ?? r['الرقم'] ?? '').trim();
       const name = String(r['Name'] ?? r['الاسم'] ?? '').trim();
       const dtStr = r['Date/Time'] ?? r['DateTime'] ?? r['التاريخ'] ?? r['التاريخ والوقت'];
       const dt = dtStr ? parseDate(dtStr) : null;
       if(!dt || !(code || name)){ badRows++; return; }
+      if(dt.getTime() > Date.now() + 2*86400000 || dt.getFullYear() < 2020) throw new Error('تاريخ مش منطقي في الملف: ' + dtStr + ' (مفيش حاجة اترفعت)');
       const dateKey = localKey(new Date(dt.getTime() - 5*3600000)); // قبل 5 الفجر = يوم الشغل السابق
       if(!minDate || dateKey < minDate) minDate = dateKey;
       const key = code ? norm(code) : 'n:' + norm(name);
@@ -3760,8 +3766,8 @@ function detectShift(empId, excludeDate){
   const inH = [], outH = [];
   Object.values(byDay).forEach(day => {
     const sorted = day.slice().sort((a,b) => a.timeMs - b.timeMs);
-    const cin = sorted.find(p => /in/i.test(p.status||'')) || sorted[0];
-    const couts = sorted.filter(p => /out/i.test(p.status||''));
+    const cin = sorted.find(p => isInP(p)) || sorted.find(p => !isOutP(p));
+    const couts = sorted.filter(p => isOutP(p));
     const cout = couts.length ? couts[couts.length-1] : null;
     if(cin){ const d = new Date(cin.timeMs); inH.push(d.getHours() + d.getMinutes()/60); }
     if(cout){ const d = new Date(cout.timeMs); outH.push(d.getHours() + d.getMinutes()/60); }
@@ -3801,8 +3807,8 @@ function offWork(label, emp, dateKey, rec, punches, bId, sh){
   const mode = calcVal('restDayMode', emp, bId);
   if(mode === 'none' || (rec?.status && rec.status !== 'present')) return null;
   const list = (punches || []).slice().sort((a,b) => a.timeMs - b.timeMs);
-  const cin = list.find(p => /in/i.test(p.status||'')) || list[0];
-  const cout = list.filter(p => /out/i.test(p.status||'')).pop();
+  const cin = list.find(p => isInP(p)) || list.find(p => !isOutP(p));
+  const cout = list.filter(p => isOutP(p)).pop();
   const timeIn = cin ? fmtHM(cin.timeMs) : (rec?.timeIn || '');
   const timeOut = cout ? fmtHM(cout.timeMs) : (rec?.timeOut || '');
   const work = calcPunchMins(timeIn, timeOut);
@@ -3835,15 +3841,40 @@ function assignWorkDays(){
     });
     return best;
   };
+  // الشيفت العادي (بيبدأ بعد 5 الفجر ويخلص قبل 5 الفجر): أول بصمة في اليوم دخول وآخر بصمة خروج
+  const normal = (emp, key) => {
+    const rec = recs.get(emp.id + '|' + key);
+    const sh = getShift(rec?.shiftId || emp.shiftId || getBranch(emp.branchId)?.defaultShiftId);
+    const a = timeToMins(rec?.timeIn || sh?.start), b = timeToMins(rec?.timeOut || sh?.end);
+    return a === null || b === null || (a >= 300 && (b > a || b <= 300));
+  };
+  const days = new Map();
+  const nextKey = key => { const d = dtAt(key, '12:00'); d.setDate(d.getDate() + 1); return localKey(d); };
   DB.punches.slice().sort((a,b) => a.timeMs - b.timeMs).forEach(p => {
+    delete p.dir;
     const emp = emps.get(p.empId); if(!emp) return;
-    const isIn = /in/i.test(p.status||''), isOut = /out/i.test(p.status||'');
-    let s = open.get(p.empId);
-    // الشيفت المفتوح بيخلص بعد 16 ساعة، أو لو فيه دخول جديد بعد الخروج بأكتر من 4 ساعات
-    if(s && (p.timeMs - s.start > MAX_SHIFT_H*H || (isIn && s.out && p.timeMs - s.out > 4*H))) s = null;
-    if(s){ p.dateKey = s.key; if(isOut) s.out = p.timeMs; return; }
-    p.dateKey = bySchedule(emp, p.timeMs, !isOut, !isIn) || localKey(new Date(isIn ? p.timeMs : p.timeMs - 5*H));
-    if(!isOut) open.set(p.empId, { start: p.timeMs, key: p.dateKey }); else open.delete(p.empId);
+    let key = localKey(new Date(p.timeMs - 5*H));
+    // اللي بيبدأ 12 بالليل أو قبل الفجر، أو بيخلص بعد الفجر: اليوم بيتحدد من أقرب ميعاد في جدوله
+    if(!normal(emp, key) || !normal(emp, nextKey(key))) key = bySchedule(emp, p.timeMs, true, true) || localKey(new Date(p.timeMs));
+    p.dateKey = key;
+    const k = p.empId + '|' + key;
+    if(!days.has(k)) days.set(k, []);
+    days.get(k).push(p);
+  });
+  days.forEach(list => {
+    const first = list[0], last = list[list.length-1];
+    if(last.timeMs - first.timeMs >= H/2){ list.forEach(p => p.dir = ''); first.dir = 'in'; last.dir = 'out'; return; }
+    // بصمة واحدة (أو متكررة ورا بعض)
+    const rec = recs.get(first.empId + '|' + first.dateKey), emp = emps.get(first.empId);
+    const sh = getShift(rec?.shiftId || emp.shiftId || getBranch(emp.branchId)?.defaultShiftId);
+    const a = rec?.timeIn || sh?.start, b = rec?.timeOut || sh?.end;
+    let out = isOutP(first);
+    if(a && b){ // بصمة واحدة: دخول ولا خروج حسب هي أقرب لبداية الشيفت ولا نهايته
+      const x = dtAt(first.dateKey, a).getTime(); let y = dtAt(first.dateKey, b).getTime(); if(y <= x) y += 24*H;
+      out = Math.abs(first.timeMs - y) < Math.abs(first.timeMs - x);
+    }
+    list.forEach(p => p.dir = '');
+    (out ? last : first).dir = out ? 'out' : 'in';
   });
 }
 const diffWords = (n, f) => !n ? '0' : (n > 0 ? 'ناقص ' : 'زيادة ') + f(Math.abs(n));
@@ -3936,9 +3967,14 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   const permType = dailyRec?.permType || 'none';
   const permHours = num(dailyRec?.permHours);
   if(status === 'leave') return mkDay(dateKey, 'أجازة', 0, 0, 0, 0, 0, sh, '—', '—');
-  if(status === 'absent') return mkDay(dateKey, 'غياب', 0, 0, 0, 0, 0, sh, '—', '—');
+  if(status === 'absent'){
+    const d = mkDay(dateKey, 'غياب', 0, 0, 0, 0, 0, sh, '—', '—');
+    if(punches?.length) d.warn = '⚠️ باصم ومتسجل غياب';
+    return d;
+  }
   if(status === 'mission') return mkDay(dateKey, 'مهمة', 0, 0, 0, 0, 0, sh, '—', '—');
 
+  if(!dailyRec && !punches?.length && seePunch() && dateKey < today()) return mkDay(dateKey, 'محتاج مراجعة', 0, 0, 0, 0, 0, sh, '', '');
   // البصمة هي المرجع دايماً (لا تُلغى)
   if(dailyRec?.timeIn && dailyRec?.timeOut){
     const mins = (timeToMins(dailyRec.timeOut) - timeToMins(dailyRec.timeIn) + 1440) % 1440;
@@ -3948,8 +3984,8 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   let timeOut = '';
   if(punches && punches.length){
     const sorted = punches.slice().sort((a,b) => a.timeMs - b.timeMs);
-    const cin = sorted.find(p => /in/i.test(p.status||'')) || sorted[0];
-    const couts = sorted.filter(p => /out/i.test(p.status||''));
+    const cin = sorted.find(p => isInP(p)) || sorted.find(p => !isOutP(p));
+    const couts = sorted.filter(p => isOutP(p));
     const cout = couts.length ? couts[couts.length-1] : null;
     if(cin) timeIn = fmtHM(cin.timeMs);
     if(cout) timeOut = fmtHM(cout.timeMs);
@@ -3982,7 +4018,10 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   if(lateRaw <= (sh.graceMins||0)) lateRaw = 0;
   else if(calcVal('lateMode', emp, bId) === 'excess') lateRaw -= (sh.graceMins||0);
   // الإذن بيغطي النقص الفعلي بس، ومبيعملش إضافي
-  const requiredMins = Math.max(0, shiftMins - excusedMins, Math.min(workMins, shiftMins));
+  // دقايق السماح متتحسبش عجز
+  const grace = sh.graceMins || 0;
+  const forgiven = diff <= 0 ? 0 : diff <= grace ? diff : calcVal('lateMode', emp, bId) === 'excess' ? grace : 0;
+  const requiredMins = Math.max(0, shiftMins - excusedMins - forgiven, Math.min(workMins, shiftMins));
   let overtime = workMins - requiredMins;
   if(!calcOn('calcOvertime', emp, bId)) overtime = Math.min(0, overtime);
   if(overtime > 0 && overtime < +calcVal('otMin', emp, bId)) overtime = 0;
@@ -3994,6 +4033,20 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
 }
 function mkDay(dateKey, status, workMins, requiredMins, overtime, lateness, excusedMins, shift, timeIn, timeOut){
   return { dateKey, status, workMins, requiredMins, overtime, lateness, excusedMins, shift, timeIn, timeOut };
+}
+// الأيام اللي مفيهاش أي بصمة ولا تسجيل
+function missingDays(emp, from, to, bId){
+  if(!from || (bId && emp.branchId !== bId) || (emp.active === false && !emp.endDate)) return [];
+  const mine = [...DB.daily, ...DB.punches].filter(x => x.empId === emp.id).map(x => x.dateKey).sort();
+  let start = [mine[0], emp.createdAt && localKey(new Date(emp.createdAt))].filter(Boolean).sort()[0];
+  if(!start) return [];
+  start = [start, from, DB.since || ''].sort().pop();
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  const end = [localKey(y), to, emp.endDate].filter(Boolean).sort()[0];
+  const has = new Set(mine), out = [];
+  for(let d = new Date(start + 'T12:00:00'); localKey(d) <= end; d.setDate(d.getDate() + 1))
+    if(!has.has(localKey(d))) out.push(localKey(d));
+  return out;
 }
 function calcEmp(emp, from, to, branchId){
   const days = {};
@@ -4023,9 +4076,10 @@ function calcEmp(emp, from, to, branchId){
       cur.setDate(cur.getDate() + 1);
     }
   });
-  const allDates = Object.keys(days).sort();
+  missingDays(emp, from, to, branchId).forEach(k => { if(!days[k]) days[k] = null; });
+  const allDates = Object.keys(days).filter(k => (!from || k >= from) && (!to || k <= to)).sort();
   const results = allDates.map(dk => calcDay(emp, dk, days[dk], pByDay[dk] || [], branchId));
-  const t = { days: results.length, workMins:0, requiredMins:0, overtime:0, lateness:0, excused:0, present:0, absent:0, leave:0, mission:0, incomplete:0, holiday:0, rest:0 };
+  const t = { days: results.length, workMins:0, requiredMins:0, overtime:0, lateness:0, excused:0, present:0, absent:0, leave:0, mission:0, incomplete:0, holiday:0, rest:0, review:0 };
   results.forEach(d => {
     t.workMins += d.workMins;
     t.requiredMins += d.requiredMins;
@@ -4037,6 +4091,7 @@ function calcEmp(emp, from, to, branchId){
     else if(d.status === 'مهمة') t.mission++;
     else if(d.status === 'بصمة ناقصة') t.incomplete++;
     else if(d.status === 'راحة') t.rest++;
+    else if(d.status === 'محتاج مراجعة') t.review++;
     else if(d.status === 'أجازة رسمية' || d.status.startsWith('أجازة:')) t.holiday++;
     else t.present++;
   });
@@ -4125,7 +4180,7 @@ function renderReports(){
                 const shiftTxt = d.shift ? `${d.shift.start} - ${d.shift.end}` : '—';
                 const detected = d.shift?.detected ? ' <span class="badge b-purple" style="font-size:9px">تلقائي</span>' : '';
                 const exc = d.excusedMins > 0 ? `<span class="badge b-blue">${fmtMins(d.excusedMins)}</span>` : '—';
-                const ovTxt = ['بصمة ناقصة','غياب','أجازة','مهمة','راحة'].includes(d.status) ? '—'
+                const ovTxt = ['بصمة ناقصة','غياب','أجازة','مهمة','راحة','محتاج مراجعة'].includes(d.status) ? '—'
                   : d.overtime > 0 ? `<b style="color:var(--primary)">+${fmtMins(d.overtime)}</b>`
                   : d.overtime < 0 ? `<b style="color:var(--danger)">${fmtMins(d.overtime)}</b>` : '0';
                 const workTxt = ['غياب','راحة'].includes(d.status) ? '—' : fmtMins(d.workMins);
@@ -4140,7 +4195,7 @@ function renderReports(){
                   <td>${exc}</td>
                   <td>${lateTxt}</td>
                   <td>${ovTxt}</td>
-                  <td><span class="badge ${cls}">${d.status}</span></td>
+                  <td><span class="badge ${cls}">${d.status}</span>${d.warn ? '<br><b style=\"color:var(--danger)\">' + d.warn + '</b>' : ''}</td>
                 </tr>`;
               }).join('')}
             </tbody>
@@ -4544,6 +4599,8 @@ function renderEmployeeHistory(){
       cur.setDate(cur.getDate() + 1);
     }
   });
+  missingDays(emp, from, to).forEach(k => { if(!dayBranchMap[k]) dayBranchMap[k] = emp.branchId; });
+  Object.keys(dayBranchMap).forEach(k => { if((from && k < from) || (to && k > to)) delete dayBranchMap[k]; });
   const byBranch = {};
   Object.keys(dayBranchMap).forEach(dk => {
     (byBranch[dayBranchMap[dk]] = byBranch[dayBranchMap[dk]] || []).push(dk);
@@ -4565,6 +4622,7 @@ function renderEmployeeHistory(){
       else if(d.status === 'مهمة') t.mission++;
       else if(d.status === 'بصمة ناقصة') t.incomplete++;
       else if(d.status === 'راحة') t.rest++;
+      else if(d.status === 'محتاج مراجعة') t.review = (t.review || 0) + 1;
       else if(d.status === 'أجازة رسمية' || d.status.startsWith('أجازة:')) t.holiday++;
       else t.present++;
     });
@@ -4637,7 +4695,7 @@ function renderEmployeeHistory(){
               }
               const shiftTxt = d.shift ? `${d.shift.start} - ${d.shift.end}` : '—';
               const exc = d.excusedMins > 0 ? `<span class="badge b-blue">${fmtMins(d.excusedMins)}</span>` : '—';
-              const ovTxt = ['بصمة ناقصة','غياب','أجازة','مهمة','راحة'].includes(d.status) ? '—'
+              const ovTxt = ['بصمة ناقصة','غياب','أجازة','مهمة','راحة','محتاج مراجعة'].includes(d.status) ? '—'
                 : d.overtime > 0 ? `<b style="color:var(--primary)">+${fmtMins(d.overtime)}</b>`
                 : d.overtime < 0 ? `<b style="color:var(--danger)">${fmtMins(d.overtime)}</b>` : '0';
               const workTxt = ['غياب','راحة'].includes(d.status) ? '—' : fmtMins(d.workMins);
@@ -4652,7 +4710,7 @@ function renderEmployeeHistory(){
                 <td>${exc}</td>
                 <td>${lateTxt}</td>
                 <td>${ovTxt}</td>
-                <td><span class="badge ${cls}">${d.status}</span></td>
+                <td><span class="badge ${cls}">${d.status}</span>${d.warn ? '<br><b style=\"color:var(--danger)\">' + d.warn + '</b>' : ''}</td>
               </tr>`;
             }).join('')}
           </tbody>
@@ -4769,8 +4827,8 @@ function compareDayFull(emp, dateKey, dailyRec, punches){
 
   if(punches && punches.length){
     const sorted = punches.slice().sort((a,b) => a.timeMs - b.timeMs);
-    const cin = sorted.find(p => /in/i.test(p.status||'')) || sorted[0];
-    const couts = sorted.filter(p => /out/i.test(p.status||''));
+    const cin = sorted.find(p => isInP(p)) || sorted.find(p => !isOutP(p));
+    const couts = sorted.filter(p => isOutP(p));
     const cout = couts.length ? couts[couts.length-1] : null;
     if(cin) r.punchIn = fmtHM(cin.timeMs);
     if(cout) r.punchOut = fmtHM(cout.timeMs);
