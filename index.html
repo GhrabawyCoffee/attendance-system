@@ -1303,7 +1303,8 @@ function renderDaily(){
         <input type="number" class="f-phours" min="0" max="24" step="0.5" value="${permHours}" placeholder="ساعات" onchange="saveCard('${e.id}')" style="${permType === 'hour' ? '' : 'display:none'}">
       </div>
 
-      <small class="muted">أذونات الشهر: ${DB.daily.filter(d => d.empId === e.id && d.dateKey.slice(0,7) === date.slice(0,7) && d.permType && d.permType !== 'none').length} من ${PERM_LIMIT}</small>
+      <button class="btn btn-outline btn-sm" style="width:100%;margin-bottom:6px" onclick="openDayEdit('${e.id}', '${date}')">✏️ إذن / تعديل / تبديل يوم</button>
+          <small class="muted">أذونات الشهر: ${DB.daily.filter(d => d.empId === e.id && d.dateKey.slice(0,7) === date.slice(0,7) && d.permType && d.permType !== 'none').length} من ${PERM_LIMIT}</small>
       <input type="text" class="f-notes" value="${esc(notes)}" placeholder="📝 ملاحظات (سبب الإذن إجباري)" onchange="saveCard('${e.id}')">
     </div>`;
   }).join('');
@@ -4667,7 +4668,7 @@ function renderEmployeeHistory(){
     <button class="btn btn-primary" onclick="generateEmployeeReport()">🔄 تحديث</button>
 <button class="btn btn-outline" onclick="empMonth(0)">الشهر ده</button>
 <button class="btn btn-outline" onclick="empMonth(-1)">الشهر اللي فات</button>
-<button class="btn btn-success" onclick="openDayEdit(UI.empReportId, today())">✏️ إذن / تعديل / تبديل يوم</button>
+<button class="btn btn-success" onclick="openDayEdit()">✏️ إذن / تعديل / تبديل يوم</button>
     <button class="btn btn-whatsapp" onclick="shareEmployeeWhatsApp()" ${!lastEmpReport ? 'disabled' : ''}>📤 واتساب</button>
   ` : '';
   const header = `<div class="card">
@@ -4900,7 +4901,7 @@ function renderEmployeeHistory(){
                 </tr>`;
               }
               if(d.status === 'راحة'){
-                return `<tr onclick="openDayEdit(UI.empReportId, '${d.dateKey}')" style="cursor:pointer;background:#f3f4f6">
+                return `<tr onclick="openDayEdit('', '${d.dateKey}')" style="cursor:pointer;background:#f3f4f6">
                   <td>${d.dateKey}<br><span class="muted" style="font-size:11px">${dayName(d.dateKey)}</span></td>
                   <td colspan="8" style="text-align:center"><span class="badge b-gray">💤 يوم راحة</span></td>
                 </tr>`;
@@ -4913,7 +4914,7 @@ function renderEmployeeHistory(){
               const workTxt = ['غياب','راحة'].includes(d.status) ? '—' : fmtMins(d.workMins);
               const lateTxt = d.lateness > 0 ? `<b style="color:var(--danger)">${fmtMins(d.lateness)}</b>` : '0';
               const cls = d.status === 'منتظم' ? 'b-green' : d.status === 'تأخير' ? 'b-red' : d.status === 'غياب' ? 'b-gray' : d.status === 'أجازة' ? 'b-blue' : d.status === 'مهمة' ? 'b-purple' : d.status === 'راحة' ? 'b-gray' : 'b-orange';
-              return `<tr onclick="openDayEdit(UI.empReportId, '${d.dateKey}')" style="cursor:pointer">
+              return `<tr onclick="openDayEdit('', '${d.dateKey}')" style="cursor:pointer">
                 <td>${d.dateKey}<br><span class="muted" style="font-size:11px">${dayName(d.dateKey)}</span></td>
                 <td><span class="badge b-gray" style="font-size:10px">${shiftTxt}</span></td>
                 <td>${t12(d.timeIn) || '—'}</td>
@@ -4962,6 +4963,7 @@ function empMonth(k){
 }
 const dayRec = (empId, dateKey) => DB.daily.find(d => d.empId === empId && d.dateKey === dateKey);
 async function openDayEdit(empId, dateKey){
+  empId = empId || UI.empReportId; dateKey = dateKey || today();
   if(!can('daily_edit')){ alert('مالكش صلاحية التعديل'); return; }
   const emp = DB.employees.find(e => e.id === empId); if(!emp) return;
   await ensureSince(dateKey);
@@ -4973,7 +4975,7 @@ async function openDayEdit(empId, dateKey){
   showModal(`<div class="modal-header">✏️ ${esc(emp.name)}</div>
     ${field('اليوم', `<input type="date" value="${dateKey}" onchange="openDayEdit('${empId}', this.value)">`)}
     ${field('اليوم ده', `<select id="deKind">${[['present','شغل'],['leave','أجازة'],['absent','غياب'],['mission','مهمة']].map(([v,t]) => opt(v,t,r.status || 'present')).join('')}</select>`)}
-    ${field('شيفت جاهز (اختياري)', `<select onchange="const [a,b] = this.value.split('|'); if(a){ $('deIn').value = a; $('deOut').value = b; }"><option value="">—</option>${shifts.map(x => `<option value="${x.start}|${x.end}">${esc(x.name)} (${t12(x.start)} - ${t12(x.end)})</option>`).join('')}</select>`)}
+    ${field('شيفت جاهز (اختياري)', `<select onchange="const [a,b] = this.value.split('|'); if(a){ document.getElementById('deIn').value = a; document.getElementById('deOut').value = b; }"><option value="">—</option>${shifts.map(x => `<option value="${x.start}|${x.end}">${esc(x.name)} (${t12(x.start)} - ${t12(x.end)})</option>`).join('')}</select>`)}
     ${field('ميعاد الدخول', time('deIn', r.timeIn))}
     ${field('ميعاد الخروج', time('deOut', r.timeOut))}
     ${field('الإذن', `<select id="dePerm">${Object.keys(PERM).map(k => opt(k, PERM[k], permKey(r))).join('')}</select>`)}
