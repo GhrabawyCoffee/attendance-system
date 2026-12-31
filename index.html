@@ -516,23 +516,100 @@ input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid v
 <div id="printFooter" class="print-footer"></div>
 
 <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import {
-  getFirestore, collection, doc, getDocs,
-  addDoc, getDoc, setDoc, query, where, orderBy, limit, updateDoc, deleteDoc, writeBatch, onSnapshot
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm";
+const SB_URL = 'https://seubjyitjuolwnrwuonn.supabase.co', SB_KEY = 'sb_publishable_KEzrEVReyX9HLbie5qj3kA_jMJrAYim';
+const sb = createClient(SB_URL, SB_KEY);
+const firebaseConfig = {};
+// ===== طبقة بتقلد دوال Firebase فوق Supabase =====
+const initializeApp = (c, name) => name || 'main';
+const getFirestore = () => null;
+const getAuth = app => app === 'main' ? sb : createClient(SB_URL, SB_KEY, { auth:{ persistSession:false, autoRefreshToken:false, storageKey:'sb-creator' } });
+const signInWithEmailAndPassword = async (a, email, password) => { const { data, error } = await a.auth.signInWithPassword({ email, password }); if(error) throw error; return { user:{ uid:data.user.id } }; };
+const createUserWithEmailAndPassword = async (a, email, password) => { const { data, error } = await a.auth.signUp({ email, password }); if(error) throw error; return { user:{ uid:data.user.id } }; };
+const signOut = async a => { await a.auth.signOut({ scope:'local' }); };
+const onAuthStateChanged = (a, cb) => { a.auth.getSession().then(({ data }) => cb(data.session ? { uid:data.session.user.id } : null)); return () => {}; };
 
-const firebaseConfig = {
-  apiKey: "AIzaSyBla94ZCx9oaTMm1-tmehyVx-Pyn-_zz3g",
-  authDomain: "attendance-system-403c3.firebaseapp.com",
-  projectId: "attendance-system-403c3",
-  storageBucket: "attendance-system-403c3.firebasestorage.app",
-  messagingSenderId: "241577979833",
-  appId: "1:241577979833:web:af35ec638772254e95d068"
+const collection = (db, c) => ({ c, w:[] });
+const doc = (a, c, id) => c === undefined ? { c:a.c, id:crypto.randomUUID(), fresh:true } : { c, id };
+const where = (f, op, v) => ({ kind:'where', f, op, v });
+const orderBy = (f, dir) => ({ kind:'order', f, dir });
+const limit = n => ({ kind:'limit', n });
+const query = (ref, ...parts) => {
+  const q = { ...ref, w:[...ref.w] };
+  parts.forEach(p => { if(p.kind === 'where') q.w.push(p); else if(p.kind === 'order') q.order = p; else q.max = p.n; });
+  return q;
 };
+const check = error => { if(error) throw new Error(error.message); };
+const skip = c => c === 'users'; // الجدول القديم مش موجود
+const snapDoc = (c, id, data) => ({ id, ref:{ c, id }, data:() => data && structuredClone(data), exists:() => !!data });
 
-import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged }
-  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+async function fetchRows(q){
+  if(skip(q.c)) return [];
+  const rows = [], PAGE = 1000;
+  for(let from = 0; ; from += PAGE){
+    let r = sb.from(q.c).select('id,data');
+    q.w.forEach(x => r = x.op === '>=' ? r.gte('data->>' + x.f, x.v) : r.eq('data->>' + x.f, x.v));
+    if(q.order) r = r.order('data->' + q.order.f, { ascending: q.order.dir !== 'desc' });
+    const end = Math.min(from + PAGE, q.max || Infinity) - 1;
+    const { data, error } = await r.order('id').range(from, end);
+    check(error); rows.push(...data);
+    if(data.length < PAGE || rows.length >= (q.max || Infinity)) return rows;
+  }
+}
+const getDocs = async q => ({ docs:(await fetchRows(q)).map(r => snapDoc(q.c, r.id, r.data)) });
+const getDoc = async ref => { const { data, error } = await sb.from(ref.c).select('data').eq('id', ref.id).maybeSingle(); check(error); return snapDoc(ref.c, ref.id, data?.data); };
+
+// ===== التحديث اللحظي: نحمّل مرة وبعدين نطبق التغييرات بس =====
+const live = new Set();
+const matches = (w, d) => w.every(x => x.op === '>=' ? String(d[x.f]) >= x.v : String(d[x.f]) === String(x.v));
+function apply(c, id, data){
+  live.forEach(l => {
+    if(l.c !== c || !l.ready || (l.id && l.id !== id)) return;
+    if(data && matches(l.w, data)) l.rows.set(id, data);
+    else if(!l.rows.delete(id)) return;
+    l.emit();
+  });
+}
+function onSnapshot(ref, cb, onError){
+  const l = { c:ref.c, id:ref.id, w:ref.w || [], rows:new Map(), ready:false };
+  l.emit = () => cb(l.id ? snapDoc(l.c, l.id, l.rows.get(l.id)) : { docs:[...l.rows].map(([id, d]) => snapDoc(l.c, id, d)) });
+  const load = async () => {
+    try {
+      if(l.id){ const s = await getDoc(ref); l.rows = new Map(s.exists() ? [[l.id, s.data()]] : []); }
+      else l.rows = new Map((await fetchRows(ref)).map(r => [r.id, r.data]));
+      l.ready = true; if(live.has(l)) l.emit();
+    } catch(e){ onError?.(e); }
+  };
+  live.add(l);
+  const ch = sb.channel(l.c + '-' + crypto.randomUUID())
+    .on('postgres_changes', { event:'*', schema:'public', table:l.c }, p => p.eventType === 'DELETE' ? apply(l.c, p.old.id, null) : apply(l.c, p.new.id, p.new.data))
+    .subscribe(status => { if(status === 'SUBSCRIBED') load(); });
+  load();
+  return () => { live.delete(l); sb.removeChannel(ch); };
+}
+
+// ===== الكتابة =====
+async function run(ops){
+  ops = ops.filter(o => !skip(o.c));
+  if(!ops.length) return;
+  const { error } = await sb.rpc('batch', { ops }); check(error);
+  ops.forEach(o => apply(o.c, o.id, o.t === 'del' ? null : o.d));
+}
+const clean = d => JSON.parse(JSON.stringify(d));
+const setOp = (ref, data) => ({ t: ref.fresh ? 'add' : 'set', c:ref.c, id:ref.id, d:clean(data) });
+const addDoc = async (col, data) => { const ref = doc(col); await run([setOp(ref, data)]); return ref; };
+const setDoc = (ref, data) => run([setOp(ref, data)]);
+const deleteDoc = ref => run([{ t:'del', c:ref.c, id:ref.id }]);
+async function updateDoc(ref, changes){
+  if(skip(ref.c)) return;
+  const d = clean(changes);
+  const { error } = await sb.rpc('patch', { tbl:ref.c, row_id:ref.id, changes:d }); check(error);
+  live.forEach(l => { const old = l.c === ref.c && l.rows.get(ref.id); if(old){ l.rows.set(ref.id, { ...old, ...d }); l.emit(); } });
+}
+const writeBatch = () => {
+  const ops = [];
+  return { set:(ref, data) => ops.push(setOp(ref, data)), delete:ref => ops.push({ t:'del', c:ref.c, id:ref.id }), commit:() => run(ops) };
+};
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
