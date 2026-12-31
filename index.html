@@ -555,7 +555,7 @@ need('upload','handleUpload');
 need('export','exportPerms printPerms exportRank exportReport exportComparison printComparison shareDailyWhatsApp shareReportWhatsApp shareEmployeeWhatsApp shareCompareWhatsApp');
 need('emp_edit','addEmp setEmpShift importEmployees transferEmp confirmTransfer deactivateEmp confirmDeactivate reactivateEmp');
 need('emp_del','deleteEmp');
-need('branches','openAddBranchModal setDefaultShift editBranchWhatsApp');
+need('branches','addDevice deleteDevice openAddBranchModal setDefaultShift editBranchWhatsApp editBranchDevice');
 need('shifts','addShift deleteShift');
 need('holidays','addHoliday deleteHoliday');
 need('brand','saveCompanyIdentity uploadLogo removeLogo');
@@ -600,7 +600,7 @@ const PRE = {
 const mine = (n, list) => n === 'branches' && currentUser?.branchId ? list.filter(b => b.id === currentUser.branchId) : list;
 const db = getFirestore(app);
 
-const DB = { branches:[], users:[], shifts:[], employees:[], punches:[], daily:[], holidays:[], hr:[], settings:{}, settingsId:null };
+const DB = { branches:[], users:[], shifts:[], employees:[], punches:[], daily:[], holidays:[], hr:[], devices:[], settings:{}, settingsId:null };
 let currentUser = null;
 let activePage = 'dashboard';
 let lastReport = null;
@@ -821,7 +821,7 @@ async function loadAll(){
 function startLive(){
   unsubs.forEach(u => { try{ u(); }catch(e){} });
   unsubs = [];
-  ['daily','punches','employees','shifts','branches','holidays','hr'].filter(c => c !== 'punches' || seePunch()).forEach(col => {
+  ['daily','punches','employees','shifts','branches','holidays','hr','devices'].filter(c => c !== 'punches' || seePunch()).forEach(col => {
     unsubs.push(onSnapshot(dated(col), snap => {
       DB[col] = mine(col, snap.docs.map(d => ({ id: d.id, ...d.data() })));
       if(currentUser && !['reports','employee','compare','rank','perms'].includes(activePage)) refreshPage();
@@ -2356,7 +2356,7 @@ function shareCompareWhatsApp(){
 // Settings
 function renderSettings(){
   const isAdmin = isAdm();
-  const tabs = [['branches','الفروع','branches'],['shifts','الشفتات','shifts'],
+  const tabs = [['devices','🖐️ أجهزة البصمة','branches'],['branches','الفروع','branches'],['shifts','الشفتات','shifts'],
     ['holidays','🎉 الإجازات','holidays'],['branding','🎨 هوية الشركة','brand'],
     ['users','👥 المستخدمين','admin'],['reset','🗑️ تهيئة','admin']].filter(x => can(x[2])).map(x => ({ id:x[0], label:x[1] }));
   const tab = tabs.some(t => t.id === UI.settingsTab) ? UI.settingsTab : tabs[0].id;
@@ -2376,6 +2376,7 @@ function renderSettings(){
       ${tab === 'compare' ? renderCompareSettingsTab() : ''}
       ${tab === 'reset' ? renderResetTab() : ''}
       ${tab === 'users' ? renderUsersTab() : ''}
+      ${tab === 'devices' ? renderDevicesTab() : ''}
     </div>
   </div>
   ${isAdmin ? renderSystemAdminCard() : ''}`;
@@ -3091,6 +3092,39 @@ async function saveUser(){
     UI.editUser = ''; await loadAll(); renderPage(); alert('✅ تم الحفظ');
   } catch(e){ alert('❌ ' + e.message); }
   finally { showLoader(false); }
+}
+async function editBranchDevice(bId){
+  const b = getBranch(bId); if(!b) return;
+  const v = prompt('IP جهاز البصمة (ومعاه البورت لو مختلف)\nمثال: 192.168.1.201 أو 192.168.1.201:4370\nسيبه فاضي لإلغاء الربط', b.deviceIp ? b.deviceIp + ':' + (b.devicePort || 4370) : '');
+  if(v === null) return;
+  const [ip, port = '4370'] = v.trim().split(':');
+  if(ip && !(/^(\d{1,3}\.){3}\d{1,3}$/.test(ip) && ip.split('.').every(n => n <= 255) && +port > 0)){ alert('IP غير صحيح'); return; }
+  await fsUpd('branches', bId, { deviceIp: ip, devicePort: +port });
+  await loadAll(); renderPage();
+}
+function renderDevicesTab(){
+  const rows = DB.devices.map(d => `<tr><td><b>${esc(d.name)}</b></td><td dir="ltr">${esc(d.ip)}:${d.port}</td><td>${esc(branchName(d.branchId))}</td>
+    <td>${Date.now() - d.lastSync < 11*60000 && d.ok ? '<span class="badge b-green">متصل</span>' : `<span class="badge b-red">غير متصل</span> ${esc(d.error || '')}`}</td>
+    <td><button class="btn btn-danger btn-sm" onclick="deleteDevice('${d.id}')">حذف</button></td></tr>`).join('');
+  return `<div class="form-row">
+      <div class="field"><label>اسم الجهاز</label><input id="dvName" placeholder="بصمة فرع المعادي"></div>
+      <div class="field"><label>IP (بتاع Tailscale أو الشبكة)</label><input id="dvIp" dir="ltr" placeholder="192.168.1.201"></div>
+      <div class="field" style="max-width:110px"><label>Port</label><input id="dvPort" type="number" value="4370"></div>
+      <div class="field"><label>الفرع</label><select id="dvBranch"><option value="">اختر</option>${DB.branches.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></div>
+      <button class="btn btn-primary" onclick="addDevice()">إضافة</button>
+    </div>
+    ${rows ? `<div class="table-wrap"><table><tr><th>الجهاز</th><th>IP</th><th>الفرع</th><th>الحالة</th><th></th></tr>${rows}</table></div>` : '<div class="muted">مفيش أجهزة لسه</div>'}`;
+}
+async function addDevice(){
+  const name = $('dvName').value.trim(), ip = $('dvIp').value.trim(), port = +$('dvPort').value || 4370, branchId = $('dvBranch').value;
+  if(!name || !branchId || !(/^(\d{1,3}\.){3}\d{1,3}$/.test(ip) && ip.split('.').every(n => n <= 255))){ alert('اكتب الاسم و IP صحيح واختار الفرع'); return; }
+  if(DB.devices.some(d => d.ip === ip && d.port === port)){ alert('الجهاز ده متسجل قبل كده'); return; }
+  try { await fsAdd('devices', { name, ip, port, branchId }); document.activeElement.blur(); renderPage(); }
+  catch(e){ alert('تعذر الحفظ (اتأكد إن الرولز الجديدة منشورة): ' + e.message); }
+}
+async function deleteDevice(id){
+  if(!confirm('حذف الجهاز؟')) return;
+  await fsDel('devices', id); renderPage();
 }
 async function editBranchWhatsApp(bId){
   const b = getBranch(bId);
@@ -5523,7 +5557,7 @@ const api = {
   selectEmpBranch, selectEmployee, clearEmpSelection,
   setShiftBranchFilter, setEmpBranchFilter, setEmpActiveFilter,
   shareDailyWhatsApp, shareReportWhatsApp, shareEmployeeWhatsApp,
-  sendWhatsApp, copyWhatsAppText, editBranchWhatsApp,
+  sendWhatsApp, copyWhatsAppText, editBranchWhatsApp, editBranchDevice, addDevice, deleteDevice,
   arNum, arTime, fmtDateArFull,
   setCmpFilter, setCmpTab, generateComparison, exportComparison, shareCompareWhatsApp,
   printComparison,
