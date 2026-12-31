@@ -3203,10 +3203,26 @@ async function editBranchDevice(bId){
   await fsUpd('branches', bId, { deviceIp: ip, devicePort: +port });
   await loadAll(); renderPage();
 }
+function devStatus(d){
+  if(!d.lastSync) return '<span class="badge b-red">لسه ما اتصلش</span>';
+  if(Date.now() - d.lastSync > 3*60000) return '<span class="badge b-red">البرنامج مش شغال</span>';
+  return d.ok ? '<span class="badge b-green">متصل</span>' : '<span class="badge b-red">مش واصل للجهاز</span> ' + esc(d.error || '');
+}
+const devRange = id => ({ from: UI['dvf_' + id] || today(), to: UI['dvt_' + id] || today() });
+function setDevRange(id, key, v){ UI[key + '_' + id] = v; }
 function renderDevicesTab(){
-  const rows = DB.devices.map(d => `<tr><td><b>${esc(d.name)}</b></td><td dir="ltr">${esc(d.ip)}:${d.port}</td><td>${esc(branchName(d.branchId))}</td>
-    <td>${Date.now() - d.lastSync < 11*60000 && d.ok ? '<span class="badge b-green">متصل</span>' : `<span class="badge b-red">غير متصل</span> ${esc(d.error || '')}`}</td>
-    <td><button class="btn btn-danger btn-sm" onclick="deleteDevice('${d.id}')">حذف</button></td></tr>`).join('');
+  const cards = DB.devices.map(d => { const r = devRange(d.id);
+    return `<div class="card mt-3"><div><b>${esc(d.name)}</b> ${devStatus(d)}</div>
+      <div class="muted">${esc(branchName(d.branchId))} · <span dir="ltr">${esc(d.ip)}:${d.port}</span>${d.lastSync ? ' · آخر اتصال ' + localKey(d.lastSync) + ' ' + fmtHM(d.lastSync) : ''}</div>
+      <div class="form-row mt-3">
+        <div class="field"><label>من</label><input type="date" value="${r.from}" onchange="setDevRange('${d.id}','dvf',this.value)"></div>
+        <div class="field"><label>إلى</label><input type="date" value="${r.to}" onchange="setDevRange('${d.id}','dvt',this.value)"></div>
+        <button class="btn btn-primary" onclick="pullDevice('${d.id}')">⬇️ سحب</button>
+        <button class="btn btn-outline" onclick="showDevicePunches('${d.id}')">👁️ البصمات</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteDevice('${d.id}')">حذف</button>
+      </div>
+      <div class="muted">${d.pullAt && d.pullAt !== d.pullDoneAt ? '⏳ طلب السحب مستني البرنامج…' : esc(d.pullMsg || '')}</div></div>`;
+  }).join('');
   return `<div class="form-row">
       <div class="field"><label>اسم الجهاز</label><input id="dvName" placeholder="بصمة فرع المعادي"></div>
       <div class="field"><label>IP (بتاع Tailscale أو الشبكة)</label><input id="dvIp" dir="ltr" placeholder="192.168.1.201"></div>
@@ -3214,13 +3230,33 @@ function renderDevicesTab(){
       <div class="field"><label>الفرع</label><select id="dvBranch"><option value="">اختر</option>${DB.branches.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></div>
       <button class="btn btn-primary" onclick="addDevice()">إضافة</button>
     </div>
-    ${rows ? `<div class="table-wrap"><table><tr><th>الجهاز</th><th>IP</th><th>الفرع</th><th>الحالة</th><th></th></tr>${rows}</table></div>` : '<div class="muted">مفيش أجهزة لسه</div>'}`;
+    ${cards || '<div class="muted">مفيش أجهزة لسه</div>'}`;
+}
+async function pullDevice(id){
+  const { from, to } = devRange(id);
+  if(from > to){ alert('تاريخ «من» بعد «إلى»'); return; }
+  try {
+    await fsUpd('devices', id, { pullFrom: from, pullTo: to, pullAt: Date.now() });
+    renderPage(); alert('✅ طلب السحب اتسجل. النتيجة هتظهر تحت الجهاز لما البرنامج ينفذه.');
+  } catch(e){ alert('❌ ' + e.message); }
+}
+async function showDevicePunches(id){
+  const d = DB.devices.find(x => x.id === id); if(!d) return;
+  const { from, to } = devRange(id);
+  await ensureSince(from);
+  const list = DB.punches.filter(p => p.branchId === d.branchId && localKey(p.timeMs) >= from && localKey(p.timeMs) <= to)
+    .sort((a,b) => b.timeMs - a.timeMs);
+  showModal(`<div class="modal-header">بصمات ${esc(branchName(d.branchId))} من ${from} لـ ${to} (${list.length})</div>
+    <div style="max-height:60vh;overflow:auto"><table><tr><th>الموظف</th><th>الكود</th><th>التاريخ</th><th>الساعة</th><th>النوع</th><th>المصدر</th></tr>
+    ${list.slice(0, 500).map(p => `<tr><td>${esc(p.name)}</td><td>${esc(p.code)}</td><td>${localKey(p.timeMs)}</td><td dir="ltr">${fmtHM(p.timeMs)}</td><td>${p.status === 'C/In' ? 'دخول' : p.status === 'C/Out' ? 'خروج' : '—'}</td><td>${p.deviceId === id ? 'الجهاز ده' : p.deviceId ? 'جهاز تاني' : 'ملف أو قديم'}</td></tr>`).join('')}
+    </table></div>${list.length > 500 ? '<p class="muted">معروض أول 500، صغّر المدة.</p>' : ''}
+    <div class="modal-actions"><button class="btn btn-outline" onclick="closeModal()">إغلاق</button></div>`);
 }
 async function addDevice(){
   const name = $('dvName').value.trim(), ip = $('dvIp').value.trim(), port = +$('dvPort').value || 4370, branchId = $('dvBranch').value;
   if(!name || !branchId || !(/^(\d{1,3}\.){3}\d{1,3}$/.test(ip) && ip.split('.').every(n => n <= 255))){ alert('اكتب الاسم و IP صحيح واختار الفرع'); return; }
   if(DB.devices.some(d => d.ip === ip && d.port === port)){ alert('الجهاز ده متسجل قبل كده'); return; }
-  try { await fsAdd('devices', { name, ip, port, branchId }); document.activeElement.blur(); renderPage(); }
+  try { await fsAdd('devices', { name, ip, port, branchId }); document.activeElement.blur(); renderPage(); alert('✅ الجهاز «' + name + '» اتضاف'); }
   catch(e){ alert('تعذر الحفظ (اتأكد إن الرولز الجديدة منشورة): ' + e.message); }
 }
 async function deleteDevice(id){
@@ -5643,7 +5679,7 @@ const api = {
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
-  setDailyBranch, setDailyDate, setDailyFilter, setStatus, saveCard, saveAll, copyFromYesterday, togglePermField, markAllPresent, changeLogin,
+  setDailyBranch, setDailyDate, setDailyFilter, setStatus, saveCard, saveAll, copyFromYesterday, togglePermField, markAllPresent, changeLogin, setDevRange, pullDevice, showDevicePunches,
   openSchedImport, readSchedFile, applySchedImport, setSchedFrom, setSchedEmp, setSchedCell,
   setDailySearch, setEmpSearch, setUpSearch, setUpBranchFilter, autoFillFromPunches,
   handleUpload, genRank, exportRank, genPerms, exportPerms, printPerms, generateReport, exportReport, viewBranchToday,
