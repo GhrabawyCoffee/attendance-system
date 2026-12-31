@@ -494,6 +494,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid v
     <div style="display:flex;align-items:center;gap:12px">
       <button class="menu-btn" onclick="toggleSidebar()">☰</button>
       <div class="header-title" id="pageTitle"></div>
+      <button id="printBtn" class="btn btn-outline btn-sm no-print" onclick="openPrint()">🖨 طباعة</button>
     </div>
     <div class="header-actions">
       <div class="user-menu">
@@ -634,7 +635,7 @@ need('autofill','autoFillFromPunches');
 need('hr_edit','openHrModal saveHrTransaction editHrTransaction');
 need('hr_del','deleteHrTransaction');
 need('upload','handleUpload');
-need('export','exportPerms printPerms exportRank exportReport exportComparison printComparison shareDailyWhatsApp shareReportWhatsApp shareEmployeeWhatsApp shareCompareWhatsApp');
+need('export','openPrint runPrint exportPerms printPerms exportRank exportReport exportComparison printComparison shareDailyWhatsApp shareReportWhatsApp shareEmployeeWhatsApp shareCompareWhatsApp');
 need('emp_edit','addEmp setEmpShift importEmployees transferEmp confirmTransfer deactivateEmp confirmDeactivate reactivateEmp');
 need('emp_del','deleteEmp');
 need('branches','addDevice deleteDevice openAddBranchModal setDefaultShift editBranchWhatsApp editBranchDevice');
@@ -1086,6 +1087,7 @@ function renderPage(){
   }
   $('mainContent').innerHTML = banner + (pages().some(i => i.id === activePage) ? content[activePage]() : '<div class="card">لا توجد صلاحيات لهذا الحساب</div>');
   updatePrintBranding(getCurrentPrintBranch());
+  $('printBtn').style.display = can('export') && !['settings','control','upload'].includes(activePage) ? '' : 'none';
 }
 
 const CH = [['present','حاضر','#0f9f7a'],['absent','غياب','#e5484d'],['leave','أجازة','#3b82f6'],['mission','مهمة','#8b5cf6'],['none','ما اتسجلش','#cbd5d9']];
@@ -4613,7 +4615,7 @@ const filters = card('تقرير الأذونات', `<div class="form-row no-pri
   const kpi = (n, label, color) => `<div class="pm-kpi" style="border-top-color:${color}"><div>${n}</div><span>${label}</span></div>`;
   const person = p => `<details class="pm-emp"><summary><span><b>${esc(p.r.name)}</b><small>${esc(p.r.code)} · ${esc(p.r.branch)}</small></span>
       <span><em>${p.count} إذن</em><em>${p.hours} ساعة</em>${p.full ? `<em>${p.full} يوم كامل</em>` : ''}${p.over ? '<em class="pm-over">تجاوز الحد</em>' : ''}</span></summary>
-    ${table(['التاريخ','اليوم','نوع الإذن','الساعات','رقم الإذن في الشهر','السبب','سجّله'], p.list.map(r => [r.date, r.day, esc(r.type), r.hours || '—', r.nth, esc(r.reason || '—'), esc(r.by)]))}</details>`;
+    ${table(['التاريخ','اليوم','نوع الإذن','الساعات','رقم الإذن في الشهر','السبب','سجّله'], p.list.map(r => [r.date, r.day, esc(r.type), r.hours || '—', r.nth, esc(r.reason || '—'), esc(r.by)]))}<button class="btn btn-outline btn-sm no-print" style="margin:8px 0" onclick="openPrint('${p.r.empId}')">🖨 طباعة الموظف ده</button></details>`;
   const style = `<style>.pm-kpis,.pm-two{display:grid;gap:12px;margin-bottom:14px}.pm-kpis{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}.pm-two{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
     .pm-two .card{margin:0}.pm-kpi{background:#fff;border:1px solid var(--gray-200);border-top:4px solid;border-radius:12px;padding:14px}.pm-kpi div{font-size:28px;font-weight:800}.pm-kpi span,.pm-emp small{color:#6b7280;font-size:12px}
     .pm-bar{display:grid;grid-template-columns:130px 1fr 32px;gap:8px;align-items:center;margin:8px 0;font-size:13px}.pm-bar i{background:var(--gray-50);border-radius:6px;height:8px;overflow:hidden}.pm-bar b{display:block;height:100%;background:var(--primary);-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -4629,7 +4631,116 @@ function genPerms(){
   const b = $('pmBranch').value; UI.pmEmp = b === (UI.pmBranch || '') ? $('pmEmp').value : ''; UI.pmBranch = b;
   renderPage();
 }
-function printPerms(){ document.querySelectorAll('.pm-emp').forEach(d => d.open = true); window.print(); }
+function printPerms(){ openPrint(); }
+// ===== الطباعة: اختيار الفرع والأجزاء =====
+const PCSS = `@page{size:A4 portrait;margin:8mm}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+html,body{height:auto!important;background:#fff!important;margin:0;padding:0!important;overflow:visible!important}body{font-family:'Segoe UI',Tahoma,sans-serif;font-size:11px;color:#111}
+.pbrand{display:flex;justify-content:center;align-items:center;gap:8px;font-size:15px;font-weight:800}.pbrand img{max-height:34px}
+h1{font-size:16px;margin:6px 0 2px;text-align:center}h2{font-size:13px;margin:12px 0 5px;break-after:avoid}.psub{text-align:center;color:#555;margin-bottom:8px}
+table{width:100%!important;min-width:0!important;border-collapse:collapse;font-size:10px}th,td{border:1px solid #bbb!important;padding:3px 5px!important;text-align:right;white-space:normal!important}th{background:#f3f4f6!important;color:#111!important}
+thead{display:table-header-group}tr{break-inside:avoid}.table-wrap{overflow:visible!important;max-height:none!important}
+.card{box-shadow:none!important;margin:0 0 8px!important;padding:8px!important}.pbreak{break-before:page}`;
+function printHTML(html){
+  const f = document.createElement('iframe');
+  f.style.cssText = 'position:fixed;left:-9999px;top:0;width:194mm;height:280mm;border:0';
+  document.body.appendChild(f);
+  // تنسيق الصفحة من غير قواعد الطباعة القديمة
+  let css = '';
+  [...document.styleSheets].forEach(sh => { try { [...sh.cssRules].forEach(r => { if(!(r.media && r.media.mediaText.includes('print'))) css += r.cssText; }); } catch(e){} });
+  const d = f.contentDocument;
+  d.open(); d.write(`<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8"><style>${css}</style><style>${PCSS}</style></head><body>${html}</body></html>`); d.close();
+  setTimeout(() => { f.contentWindow.onafterprint = () => f.remove(); f.contentWindow.focus(); f.contentWindow.print(); }, 500);
+}
+const printTop = (title, sub) => `<div class="pbrand">${$('printHeader').innerHTML}</div><h1>${title}</h1><div class="psub">${sub} — طُبع ${today()}</div>`;
+const pTable = (head, body) => `<table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+function pageParts(){
+  const out = [];
+  const walk = el => {
+    if(el.matches('style,script,.no-print,.alert,.tabs-inline,button')) return;
+    if(!el.matches('.card') && el.querySelector(':scope > .card')) return [...el.children].forEach(walk);
+    const c = el.cloneNode(true);
+    c.querySelectorAll('.no-print,button').forEach(x => x.remove());
+    if(c.textContent.trim()) out.push({ el, title: (el.querySelector('.card-title,.report-name')?.textContent || 'ملخص الأرقام').trim() });
+  };
+  [...$('mainContent').children].forEach(walk);
+  return out;
+}
+const hasBranchCol = el => [...el.querySelectorAll('th')].some(th => th.textContent.trim() === 'الفرع');
+function openPrint(empId){
+  closePrint();
+  const perms = activePage === 'perms', parts = perms ? [] : pageParts();
+  const opt = (v, l, sel) => `<option value="${esc(v)}" ${sel ? 'selected' : ''}>${esc(l)}</option>`;
+  const check = (v, l) => `<label style="display:block;margin:6px 0"><input type="checkbox" class="pr-part" value="${v}" checked> ${l}</label>`;
+  let body = '';
+  if(perms){
+    const { rows } = permData();
+    const bs = DB.branches.filter(b => rows.some(r => r.branchId === b.id));
+    const es = [...new Map(rows.map(r => [r.empId, r.name]))];
+    body = `<label>الفرع</label><select id="prBranch">${opt('', 'كل الفروع المعروضة')}${bs.map(b => opt(b.id, b.name)).join('')}</select>
+      <label>الموظف</label><select id="prEmp">${opt('', 'كل الموظفين')}${es.map(([id, n]) => opt(id, n, id === empId)).join('')}</select>
+      ${check('sum', 'ملخص الأرقام')}${check('emps', 'إجمالي كل موظف')}${check('det', 'تفاصيل الأذونات')}
+      <label style="display:block;margin:10px 0"><input type="checkbox" id="prSplit" checked> كل فرع في ورقة لوحده</label>`;
+  } else {
+    if(!parts.length) return alert('مفيش حاجة معروضة للطباعة');
+    if(parts.some(p => hasBranchCol(p.el))) body += `<label>الفرع</label><select id="prBranch">${opt('', 'كل الفروع')}${DB.branches.map(b => opt(b.name, b.name)).join('')}</select>
+      <p class="muted">لو اخترت فرع، هتتطبع الجداول اللي فيها عمود الفرع بس.</p>`;
+    body += parts.map((p, i) => check(i, esc(p.title))).join('') + `<label style="display:block;margin:10px 0"><input type="checkbox" id="prSplit"> كل جزء في ورقة لوحده</label>`;
+  }
+  const m = document.createElement('div');
+  m.id = 'prModal';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  m.innerHTML = `<div class="card" style="width:420px;max-width:100%;max-height:90vh;overflow:auto;margin:0"><div class="card-title">🖨 هتطبع إيه؟</div>${body}
+    <div style="display:flex;gap:8px;margin-top:12px"><button class="btn btn-primary" onclick="runPrint()">طباعة</button><button class="btn btn-outline" onclick="closePrint()">إلغاء</button></div></div>`;
+  document.body.appendChild(m);
+}
+function closePrint(){ document.getElementById('prModal')?.remove(); }
+function runPrint(){
+  const picked = [...document.querySelectorAll('.pr-part:checked')].map(x => x.value);
+  const branch = $('prBranch')?.value || '', split = $('prSplit').checked;
+  if(!picked.length) return alert('اختار جزء واحد على الأقل');
+  let html = '';
+  if(activePage === 'perms'){
+    const emp = $('prEmp').value, data = permData();
+    const rows = data.rows.filter(r => (!branch || r.branchId === branch) && (!emp || r.empId === emp));
+    if(!rows.length) return alert('مفيش أذونات بالاختيارات دي');
+    const groups = split ? [...new Set(rows.map(r => r.branchId))].map(id => rows.filter(r => r.branchId === id)) : [rows];
+    html = groups.map((list, i) => {
+      const t = permSum(list), one = new Set(list.map(r => r.branchId)).size === 1;
+      const people = [...new Set(list.map(r => r.empId))].map(id => list.filter(r => r.empId === id)).sort((a, b) => b.length - a.length);
+      let h = printTop('تقرير الأذونات' + (one ? ' — فرع ' + esc(list[0].branch) : ''), `من ${data.from} إلى ${data.to}`);
+      if(picked.includes('sum')) h += pTable(['إجمالي الأذونات','الموظفين','الساعات','أيام كاملة'], [[t.count, t.people, t.hours, t.full]]);
+      if(picked.includes('emps')) h += '<h2>إجمالي كل موظف</h2>' + pTable(['الموظف','الكود','الفرع','الأذونات','الساعات','أيام كاملة'], people.map(p => { const x = permSum(p); return [esc(p[0].name), esc(p[0].code), esc(p[0].branch), x.count, x.hours, x.full]; }));
+      if(picked.includes('det')) h += people.map(p => `<h2>${esc(p[0].name)} (${esc(p[0].code)}) — ${esc(p[0].branch)}</h2>` + pTable(['التاريخ','اليوم','النوع','الساعات','رقمه في الشهر','السبب','سجّله'], p.map(r => [r.date, r.day, esc(r.type), r.hours || '—', r.nth, esc(r.reason || '—'), esc(r.by)]))).join('');
+      return `<div class="${i ? 'pbreak' : ''}">${h}</div>`;
+    }).join('');
+  } else {
+    const parts = pageParts();
+    const chosen = picked.map(i => parts[+i]).filter(p => p && (!branch || hasBranchCol(p.el)));
+    if(!chosen.length) return alert('الأجزاء اللي اخترتها مفيهاش عمود الفرع');
+    html = printTop($('pageTitle').textContent, branch ? 'فرع ' + esc(branch) : '') + chosen.map((p, i) => {
+      const c = p.el.cloneNode(true);
+      const src = p.el.querySelectorAll('input,select,textarea');
+      // القيم المكتوبة في الخانات تتطبع كنص
+      c.querySelectorAll('input,select,textarea').forEach((x, j) => {
+        const o = src[j];
+        const v = o.type === 'hidden' || o.type === 'file' ? '' : o.type === 'checkbox' || o.type === 'radio' ? (o.checked ? '✓' : '') : o.tagName === 'SELECT' ? (o.selectedOptions[0]?.text || '') : o.value;
+        x.replaceWith(document.createTextNode(v));
+      });
+      c.querySelectorAll('.no-print,button').forEach(x => x.remove());
+      c.querySelectorAll('details').forEach(x => x.open = true);
+      if(branch) c.querySelectorAll('table').forEach(t => {
+        const col = [...t.querySelectorAll('thead th')].findIndex(th => th.textContent.trim() === 'الفرع');
+        if(col >= 0) t.querySelectorAll('tbody tr').forEach(tr => { if(tr.children[col]?.textContent.trim() !== branch) tr.remove(); });
+        else t.remove();
+      });
+      return `<div class="${split && i ? 'pbreak' : ''}">${c.outerHTML}</div>`;
+    }).join('');
+    const st = [...$('mainContent').querySelectorAll('style')].map(x => x.outerHTML).join('');
+    html = st + html;
+  }
+  closePrint(); printHTML(html);
+}
+
 function exportPerms(){
   const { from, to, rows } = permData();
   if(!rows.length){ alert('مفيش أذونات'); return; }
@@ -5788,7 +5899,7 @@ const api = {
   setDailyBranch, setDailyDate, setDailyFilter, setStatus, saveCard, saveAll, copyFromYesterday, togglePermField, markAllPresent, changeLogin, setDevRange, pullDevice, showDevicePunches,
   empMonth, openDayEdit, saveDayEdit, openSchedImport, readSchedFile, applySchedImport, setSchedFrom, setSchedEmp, setSchedCell,
   setDailySearch, setEmpSearch, setUpSearch, setUpBranchFilter, autoFillFromPunches,
-  handleUpload, genRank, exportRank, genPerms, exportPerms, printPerms, generateReport, exportReport, viewBranchToday,
+  handleUpload, genRank, exportRank, genPerms, exportPerms, printPerms, openPrint, runPrint, closePrint, generateReport, exportReport, viewBranchToday,
   transferEmp, confirmTransfer, deactivateEmp, confirmDeactivate, reactivateEmp,
   showEmpDetails, closeModal, openEmpHistory,
   generateEmployeeReport, exportEmployeeReport,
