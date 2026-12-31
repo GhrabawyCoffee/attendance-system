@@ -567,9 +567,13 @@ function apply(c, id, data){
     if(l.c !== c || !l.ready || (l.id && l.id !== id)) return;
     if(data && matches(l.w, data)) l.rows.set(id, data);
     else if(!l.rows.delete(id)) return;
-    l.emit();
+    l.dirty = true;
   });
 }
+// تحديث واحد بعد كل دفعة، مش مع كل سطر
+function flush(){ live.forEach(l => { if(l.dirty){ l.dirty = false; l.emit(); } }); }
+let flushTimer = null;
+const flushSoon = () => { flushTimer ??= setTimeout(() => { flushTimer = null; flush(); }, 300); };
 function onSnapshot(ref, cb, onError){
   const l = { c:ref.c, id:ref.id, w:ref.w || [], rows:new Map(), ready:false };
   l.emit = () => cb(l.id ? snapDoc(l.c, l.id, l.rows.get(l.id)) : { docs:[...l.rows].map(([id, d]) => snapDoc(l.c, id, d)) });
@@ -582,7 +586,7 @@ function onSnapshot(ref, cb, onError){
   };
   live.add(l);
   const ch = sb.channel(l.c + '-' + crypto.randomUUID())
-    .on('postgres_changes', { event:'*', schema:'public', table:l.c }, p => p.eventType === 'DELETE' ? apply(l.c, p.old.id, null) : apply(l.c, p.new.id, p.new.data))
+    .on('postgres_changes', { event:'*', schema:'public', table:l.c }, p => { p.eventType === 'DELETE' ? apply(l.c, p.old.id, null) : apply(l.c, p.new.id, p.new.data); flushSoon(); })
     .subscribe(status => { if(status === 'SUBSCRIBED') load(); });
   load();
   return () => { live.delete(l); sb.removeChannel(ch); };
@@ -594,6 +598,7 @@ async function run(ops){
   if(!ops.length) return;
   const { error } = await sb.rpc('batch', { ops }); check(error);
   ops.forEach(o => apply(o.c, o.id, o.t === 'del' ? null : o.d));
+  flush();
 }
 const clean = d => JSON.parse(JSON.stringify(d));
 const setOp = (ref, data) => ({ t: ref.fresh ? 'add' : 'set', c:ref.c, id:ref.id, d:clean(data) });
@@ -3112,7 +3117,7 @@ function renderUsersTab(){
   const e = DB.profiles.find(p => p.id === UI.editUser);
   const rows = DB.profiles.map(p => `<tr><td>${esc(p.username)}</td><td>${esc(p.name)}</td><td>${esc(p.role === 'admin' ? 'أدمن' : p.title || '')}</td>
     <td>${esc(p.branchId ? branchName(p.branchId) : 'كل الفروع')}</td><td>${p.active === false ? 'موقوف' : 'مفعّل'}</td>
-    <td>${p.id === currentUser.id ? '' : `<button class="btn btn-outline btn-sm" onclick="editUser('${p.id}')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="deleteUser('${p.id}')">حذف</button> <button class="btn btn-outline btn-sm" onclick="openSched('${p.id}')">🔓 فتح الجدول${p.schedOpen && today() <= p.schedOpen.until ? ' (مفتوح)' : ''}</button>`}</td></tr>`).join('');
+    <td><button class="btn btn-outline btn-sm" onclick="changeLogin('${p.id}')">🔑 اليوزر والباسورد</button> ${p.id === currentUser.id ? '' : `<button class="btn btn-outline btn-sm" onclick="editUser('${p.id}')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="deleteUser('${p.id}')">حذف</button> <button class="btn btn-outline btn-sm" onclick="openSched('${p.id}')">🔓 فتح الجدول${p.schedOpen && today() <= p.schedOpen.until ? ' (مفتوح)' : ''}</button>`}</td></tr>`).join('');
   return `<div class="table-wrap"><table><tr><th>اليوزر</th><th>الاسم</th><th>الوظيفة</th><th>الفرع</th><th>الحالة</th><th></th></tr>${rows}</table></div>
   <div class="card mt-3"><b>${e ? 'تعديل ' + esc(e.username) : '➕ مستخدم جديد'}</b>
     <div class="form-row mt-3">
@@ -3132,6 +3137,25 @@ function renderUsersTab(){
   </div>`;
 }
 function editUser(id){ UI.editUser = id; renderPage(); }
+async function changeLogin(id){
+  if(!isAdm()) return;
+  const p = DB.profiles.find(x => x.id === id); if(!p) return;
+  const u = prompt('اسم المستخدم (إنجليزي). لو بتدخل بإيميل حقيقي سيبه زي ما هو:', p.username);
+  if(u === null) return;
+  const pass = prompt('كلمة المرور الجديدة (8 على الأقل). سيبها فاضية لو مش عايز تغيرها:', '');
+  if(pass === null) return;
+  const username = u.trim().toLowerCase();
+  if(!/^[a-z0-9._-]+$/.test(username)){ alert('اليوزر حروف إنجليزي وأرقام بس'); return; }
+  if(pass && pass.length < 8){ alert('كلمة المرور قصيرة'); return; }
+  showLoader(true);
+  try {
+    const { error } = await sb.rpc('admin_set_login', { target:id, new_username:username, new_password:pass });
+    if(error) throw error;
+    writeLog('تعديل', 'profiles', { ...p, username });
+    DB.profiles = await fsAll('profiles'); renderPage(); alert('✅ تم');
+  } catch(e){ alert('❌ ' + e.message); }
+  finally { showLoader(false); }
+}
 async function deleteUser(id){
   if(!isAdm() || id === currentUser.id) return;
   const p = DB.profiles.find(x => x.id === id);
@@ -3243,6 +3267,7 @@ async function deleteBranch(id){
   try {
     await fsDel('branches', id);
     await fsBatchDel('users', u => u.branchId === id);
+    await fsBatchDel('devices', d => d.branchId === id);
     await fsBatchDel('employees', e => e.branchId === id);
     await fsBatchDel('shifts', s => s.branchId === id);
     await fsBatchDel('punches', p => p.branchId === id);
@@ -4179,8 +4204,8 @@ function calcEmp(emp, from, to, branchId){
   Object.keys(pByDay).forEach(k => { if(!days[k]) days[k] = null; });
   getEmpHrForPeriod(emp.id, from, to).filter(h => h.type === 'leave').forEach(h => {
     const end = h.endDate || h.date;
-    let cur = new Date(h.date + 'T00:00:00');
-    const last = new Date(end + 'T00:00:00');
+    let cur = new Date((from && h.date < from ? from : h.date) + 'T00:00:00');
+    const last = new Date((to && end > to ? to : end) + 'T00:00:00');
     while(cur <= last){
       const k = localKey(cur);
       if(!days[k]) days[k] = null;
@@ -4702,8 +4727,8 @@ function renderEmployeeHistory(){
   });
   getEmpHrForPeriod(emp.id, from, to).filter(h => h.type === 'leave').forEach(h => {
     const end = h.endDate || h.date;
-    let cur = new Date(h.date + 'T00:00:00');
-    const last = new Date(end + 'T00:00:00');
+    let cur = new Date((from && h.date < from ? from : h.date) + 'T00:00:00');
+    const last = new Date((to && end > to ? to : end) + 'T00:00:00');
     while(cur <= last){
       const k = localKey(cur);
       if(!dayBranchMap[k]) dayBranchMap[k] = emp.branchId;
@@ -5025,8 +5050,8 @@ function buildComparisonRows(branchId, from, to){
   emps.forEach(emp => {
     getEmpHrForPeriod(emp.id, from, to).filter(h => h.type === 'leave').forEach(h => {
       const end = h.endDate || h.date;
-      let cur = new Date(h.date + 'T00:00:00');
-      const last = new Date(end + 'T00:00:00');
+      let cur = new Date((from && h.date < from ? from : h.date) + 'T00:00:00');
+      const last = new Date((to && end > to ? to : end) + 'T00:00:00');
       while(cur <= last){
         const k = localKey(cur);
         if((!from || k >= from) && (!to || k <= to)) allDates.add(k);
@@ -5484,8 +5509,9 @@ function exportComparison(){
 async function backupSystem(){
   showLoader(true);
   try {
+    const [devices, profiles] = await Promise.all([fsAll('devices'), fsAll('profiles')]);
     const backup = {
-      version: '3.2',
+      version: '3.3',
       app: 'attendance-system',
       exportedAt: Date.now(),
       exportedBy: currentUser.name,
@@ -5497,7 +5523,7 @@ async function backupSystem(){
       data: {
         branches: DB.branches, users: DB.users, shifts: DB.shifts,
         employees: DB.employees, punches: DB.punches, daily: DB.daily,
-        holidays: DB.holidays, hr: DB.hr, settings: DB.settings || {}
+        holidays: DB.holidays, hr: DB.hr, devices, profiles, settings: DB.settings || {}
       }
     };
     const json = JSON.stringify(backup, null, 2);
@@ -5541,27 +5567,20 @@ async function restoreSystem(ev){
         alert('❌ ملف النسخة الاحتياطية غير صالح');
         return;
       }
-      await fsBatchDel('branches', () => true);
-      await fsBatchDel('users', () => true);
-      await fsBatchDel('shifts', () => true);
-      await fsBatchDel('employees', () => true);
-      await fsBatchDel('punches', () => true);
-      await fsBatchDel('daily', () => true);
-      await fsBatchDel('holidays', () => true);
-      await fsBatchDel('hr', () => true);
-      await fsBatchDel('settings', () => true);
-      if(backup.data.branches?.length)  await fsRestore('branches',  backup.data.branches);
-      if(backup.data.users?.length)     await fsRestore('users',     backup.data.users);
-      if(backup.data.shifts?.length)    await fsRestore('shifts',    backup.data.shifts);
-      if(backup.data.employees?.length) await fsRestore('employees', backup.data.employees);
-      if(backup.data.punches?.length)   await fsRestore('punches',   backup.data.punches);
-      if(backup.data.daily?.length)     await fsRestore('daily',     backup.data.daily);
-      if(backup.data.holidays?.length)  await fsRestore('holidays',  backup.data.holidays);
-      if(backup.data.hr?.length)        await fsRestore('hr',        backup.data.hr);
-      if(backup.data.settings && Object.keys(backup.data.settings).length){
-        const { id, ...rest } = backup.data.settings;
-        await fsAdd('settings', rest);
+      const d = backup.data;
+      if(!d.branches?.length || !d.employees?.length){ alert('❌ النسخة مفيهاش فروع أو موظفين، مش هسترجعها'); return; }
+      const cols = ['branches','shifts','employees','punches','daily','holidays','hr','devices'].filter(n => Array.isArray(d[n]));
+      // 1) كتابة بيانات النسخة (لو وقعت في النص مفيش حاجة اتمسحت)
+      for(const n of cols) if(d[n].length) await fsRestore(n, d[n]);
+      if(d.settings && Object.keys(d.settings).length) await fsRestore('settings', [{ ...d.settings, id: DB.settingsId || d.settings.id || crypto.randomUUID() }]);
+      // المستخدمين: بيرجع صلاحيات الناس اللي حساباتهم موجودة، من غير ما يلمس حسابك
+      if(d.profiles?.length){
+        const have = new Set((await fsAll('profiles')).map(p => p.id));
+        const list = d.profiles.filter(p => have.has(p.id) && p.id !== currentUser.id);
+        if(list.length) await fsRestore('profiles', list);
       }
+      // 2) مسح اللي مش موجود في النسخة
+      for(const n of cols){ const ids = new Set(d[n].map(x => x.id)); await fsBatchDel(n, r => !ids.has(r.id)); }
       await loadAll();
       alert(`✅ تم الاسترجاع بنجاح`);
       renderPage();
@@ -5624,7 +5643,7 @@ const api = {
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
-  setDailyBranch, setDailyDate, setDailyFilter, setStatus, saveCard, saveAll, copyFromYesterday, togglePermField, markAllPresent,
+  setDailyBranch, setDailyDate, setDailyFilter, setStatus, saveCard, saveAll, copyFromYesterday, togglePermField, markAllPresent, changeLogin,
   openSchedImport, readSchedFile, applySchedImport, setSchedFrom, setSchedEmp, setSchedCell,
   setDailySearch, setEmpSearch, setUpSearch, setUpBranchFilter, autoFillFromPunches,
   handleUpload, genRank, exportRank, genPerms, exportPerms, printPerms, generateReport, exportReport, viewBranchToday,
