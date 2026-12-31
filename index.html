@@ -4596,7 +4596,7 @@ function renderPerms(){
   const byEmp = list => [...new Set(list.map(r => r.empId))].map(id => { const own = list.filter(r => r.empId === id); return [own[0], permSum(own)]; })
     .sort((a, b) => b[1].count - a[1].count).map(([r, x]) => [esc(r.name), esc(r.code), x.count, x.hours, x.full]);
   const types = [...new Set(rows.map(r => r.type))].map(t => [t, rows.filter(r => r.type === t)]);
-  return card('تقرير الأذونات', `<div class="form-row no-print">
+const filters = card('تقرير الأذونات', `<div class="form-row no-print">
       <div class="field" style="max-width:170px"><label>من</label><input type="date" id="pmFrom" value="${from}"></div>
       <div class="field" style="max-width:170px"><label>إلى</label><input type="date" id="pmTo" value="${to}"></div>
       <div class="field" style="max-width:200px"><label>الفرع</label><select id="pmBranch">${opt('', 'كل الفروع', bId)}${DB.branches.map(b => opt(b.id, esc(b.name), bId)).join('')}</select></div>
@@ -4605,16 +4605,23 @@ function renderPerms(){
       <button class="btn btn-primary" onclick="genPerms()">عرض</button>
       <button class="btn btn-outline" onclick="exportPerms()">📥 Excel</button>
       <button class="btn btn-outline" onclick="printPerms()">🖨 طباعة</button>
-    </div><p class="muted">الفترة من ${from} إلى ${to}</p>`)
-    + `<div class="stats">${stat(total.count, 'إجمالي الأذونات')}${stat(total.people, 'موظفين')}${stat(total.hours, 'ساعات')}${stat(total.full, 'أيام كاملة')}</div>`
-    + (rows.length ? card('ملخص الفروع', table(['الفرع','عدد الأذونات','موظفين','ساعات','أيام كاملة'],
-          groups.map(g => { const x = permSum(g.list); return [esc(g.b.name), x.count, x.people, x.hours, x.full]; })))
-        + card('ملخص الأنواع', table(['نوع الإذن','العدد','ساعات'], types.map(([t, l]) => [esc(t), l.length, permSum(l).hours])))
-        + groups.filter(g => g.list.length).map(g => card(`${esc(g.b.name)} (${g.list.length} إذن)`,
-            table(['الموظف','الرقم','التاريخ','اليوم','نوع الإذن','الساعات','رقم الإذن في الشهر','دخول','خروج','السبب','آخر تعديل بواسطة'],
-              g.list.map(r => [esc(r.name), esc(r.code), r.date, r.day, esc(r.type), r.hours || '—', `${r.nth} من ${PERM_LIMIT}`, t12(r.timeIn) || '—', t12(r.timeOut) || '—', esc(r.reason || '—'), esc(r.by)]))
-            + `<div class="card-title" style="margin:14px 0 8px">إجمالي كل موظف</div>`
-            + table(['الموظف','الرقم','عدد الأذونات','ساعات','أيام كاملة'], byEmp(g.list)))).join('')
+    </div>`);
+  const people = [...new Set(rows.map(r => r.empId))].map(id => { const list = rows.filter(r => r.empId === id).sort((x, y) => x.date.localeCompare(y.date)); return { list, r: list[0], ...permSum(list), over: list.some(x => x.nth > PERM_LIMIT) }; })
+    .sort((x, y) => y.count - x.count || y.hours - x.hours);
+  const max = Math.max(1, ...groups.map(g => g.list.length), ...types.map(t => t[1].length));
+  const bars = list => list.filter(x => x[1]).sort((x, y) => y[1] - x[1]).map(([name, n]) => `<div class="pm-bar"><span>${name}</span><i><b style="width:${n / max * 100}%"></b></i><strong>${n}</strong></div>`).join('');
+  const kpi = (n, label, color) => `<div class="pm-kpi" style="border-top-color:${color}"><div>${n}</div><span>${label}</span></div>`;
+  const person = p => `<details class="pm-emp"><summary><span><b>${esc(p.r.name)}</b><small>${esc(p.r.code)} · ${esc(p.r.branch)}</small></span>
+      <span><em>${p.count} إذن</em><em>${p.hours} ساعة</em>${p.full ? `<em>${p.full} يوم كامل</em>` : ''}${p.over ? '<em class="pm-over">تجاوز الحد</em>' : ''}</span></summary>
+    ${table(['التاريخ','اليوم','نوع الإذن','الساعات','رقم الإذن في الشهر','السبب','سجّله'], p.list.map(r => [r.date, r.day, esc(r.type), r.hours || '—', r.nth, esc(r.reason || '—'), esc(r.by)]))}</details>`;
+  const style = `<style>.pm-kpis,.pm-two{display:grid;gap:12px;margin-bottom:14px}.pm-kpis{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}.pm-two{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+    .pm-two .card{margin:0}.pm-kpi{background:#fff;border:1px solid var(--gray-200);border-top:4px solid;border-radius:12px;padding:14px}.pm-kpi div{font-size:28px;font-weight:800}.pm-kpi span,.pm-emp small{color:#6b7280;font-size:12px}
+    .pm-bar{display:grid;grid-template-columns:130px 1fr 32px;gap:8px;align-items:center;margin:8px 0;font-size:13px}.pm-bar i{background:var(--gray-50);border-radius:6px;height:8px;overflow:hidden}.pm-bar b{display:block;height:100%;background:var(--primary);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .pm-emp{border:1px solid var(--gray-200);border-radius:10px;margin-bottom:8px;padding:0 12px}.pm-emp summary{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 0;cursor:pointer}.pm-emp small{display:block}.pm-emp em{font-style:normal;font-size:12px;background:var(--gray-50);border-radius:20px;padding:4px 10px;margin-inline-start:6px}.pm-emp .pm-over{background:#fee2e2;color:#b91c1c}</style>`;
+  return style + filters
+    + `<div class="pm-kpis">${kpi(total.count, 'إجمالي الأذونات', 'var(--primary)')}${kpi(total.people, 'موظف أخد إذن', '#2563eb')}${kpi(total.hours, 'ساعة إذن', '#d97706')}${kpi(total.full, 'يوم كامل', '#7c3aed')}${kpi(people.filter(p => p.over).length, 'تجاوزوا حد الشهر', '#dc2626')}</div>`
+    + (rows.length ? `<div class="pm-two">${card('حسب الفرع', bars(groups.map(g => [esc(g.b.name), g.list.length])))}${card('حسب نوع الإذن', bars(types.map(([t, l]) => [esc(t), l.length])))}</div>`
+      + card('الموظفين (دوس على الاسم تشوف التفاصيل)', people.map(person).join(''))
       : card('التفاصيل', '<p class="muted">مفيش أذونات بالاختيارات دي.</p>'));
 }
 function genPerms(){
@@ -4622,7 +4629,7 @@ function genPerms(){
   const b = $('pmBranch').value; UI.pmEmp = b === (UI.pmBranch || '') ? $('pmEmp').value : ''; UI.pmBranch = b;
   renderPage();
 }
-function printPerms(){ window.print(); }
+function printPerms(){ document.querySelectorAll('.pm-emp').forEach(d => d.open = true); window.print(); }
 function exportPerms(){
   const { from, to, rows } = permData();
   if(!rows.length){ alert('مفيش أذونات'); return; }
