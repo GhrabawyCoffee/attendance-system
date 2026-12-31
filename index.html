@@ -1709,16 +1709,35 @@ function siDates(fromKey, toKey){
   }
   return out;
 }
+// مقارنة الاسم العربي بالإنجليزي: بالحروف الساكنة بس
+const SI_AR = { ب:'b',ت:'t',ث:'t',ج:'g',ح:'h',خ:'kh',د:'d',ذ:'d',ر:'r',ز:'z',س:'s',ش:'sh',ص:'s',ض:'d',ط:'t',ظ:'z',غ:'gh',ف:'f',ق:'k',ك:'k',ل:'l',م:'m',ن:'n',ه:'h' };
+function siSkel(word){
+  const w = String(word).toLowerCase();
+  const latin = /[a-z]/.test(w) ? w.replace(/[^a-z]/g, '') : Array.from(w, c => SI_AR[c] || '').join('');
+  return latin.replace(/j/g,'g').replace(/q/g,'k').replace(/th/g,'t').replace(/dh/g,'d').replace(/[aeiouyw]/g,'').replace(/(.)\1+/g,'$1');
+}
+// أول اسم لازم يطابق، والباقي موجود بنفس الترتيب
+function siSame(sheetName, empName){
+  const a = String(sheetName).trim().split(/\s+/).map(siSkel), b = String(empName).trim().split(/\s+/).map(siSkel);
+  if(a.length < 2 || a[0] !== b[0]) return false;
+  let j = 1;
+  return a.slice(1).every(x => { while(j < b.length && b[j] !== x) j++; return j++ < b.length; });
+}
 function siMatch(people, emps){
   const words = n => String(n).trim().split(/\s+/).map(norm);
   const used = new Set();
   people.forEach(p => {
-    const same = emps.filter(e => norm(e.name) === norm(p.name));
+    let same = emps.filter(e => e.sheetName && norm(e.sheetName) === norm(p.name)); // اتحفظ قبل كده
+    if(!same.length) same = emps.filter(e => norm(e.name) === norm(p.name));
     if(same.length === 1){ p.empId = same[0].id; used.add(p.empId); }
   });
   people.filter(p => !p.empId).forEach(p => {
     const a = words(p.name);
     const near = emps.filter(e => { if(used.has(e.id)) return false; const b = words(e.name); const [s,l] = a.length <= b.length ? [a,b] : [b,a]; return s.length >= 2 && s.every((w,i) => l[i] === w); });
+    if(near.length === 1){ p.empId = near[0].id; p.guess = true; used.add(p.empId); }
+  });
+  people.filter(p => !p.empId).forEach(p => {
+    const near = emps.filter(e => !used.has(e.id) && siSame(p.name, e.name));
     if(near.length === 1){ p.empId = near[0].id; p.guess = true; used.add(p.empId); }
   });
 }
@@ -1750,7 +1769,7 @@ function renderSchedPreview(){
       ${emps.map(e => `<option value="${e.id}" ${p.empId === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></td>
     ${dates.map(k => { const dow = new Date(k+'T00:00:00').getDay(); return `<td><input type="text" dir="auto" value="${esc(t12(p.days[dow] || ''))}" onchange="setSchedCell(${n}, ${dow}, this.value)" style="width:230px"></td>`; }).join('')}
   </tr>`).join('');
-  showModal(`<div class="modal-header">📄 راجع الجدول قبل الحفظ: ${esc(branchName(bId))}</div>
+  showModal(`<div class="modal-header">📄 (نسخة 3) راجع الجدول قبل الحفظ: ${esc(branchName(bId))}</div>
     ${title ? `<div class="muted">${esc(title)}</div>` : ''}
     <div class="field" style="max-width:220px"><label>أول يوم في الجدول</label><input type="date" value="${fromKey}" onchange="setSchedFrom(this.value)"></div>
     <div class="muted">تقدر تعدّل أي خانة: 9:00 صباحاً - 6:00 مساءً أو أجازة أو غياب أو مهمة، والفاضية ما بتتحفظش. ⚠️ يعني الاسم مش مطابق بالظبط.</div>
@@ -1759,7 +1778,11 @@ function renderSchedPreview(){
     <button class="btn btn-outline" onclick="closeModal()">إلغاء</button></div>`);
   document.querySelector('.modal').style.maxWidth = '1150px';
 }
-function setSchedFrom(v){ schedImp.fromKey = v; schedImp.toKey = ''; renderSchedPreview(); }
+function setSchedFrom(v){
+  // الجدول بيبدأ السبت: أي تاريخ تختاره بيتحول لأقرب سبت
+  if(v){ const d = new Date(v + 'T00:00:00'); let diff = 6 - d.getDay(); if(diff > 3) diff -= 7; d.setDate(d.getDate() + diff); v = localKey(d); }
+  schedImp.fromKey = v; schedImp.toKey = ''; renderSchedPreview();
+}
 function setSchedEmp(n, id){ schedImp.people[n].empId = id; schedImp.people[n].guess = false; }
 function setSchedCell(n, dow, v){
   const x = v.split(/\s*[-–]\s*/).map(siTime), f = t => String(t.h).padStart(2,'0') + ':' + String(t.m).padStart(2,'0');
@@ -1790,11 +1813,13 @@ async function applySchedImport(){
     const v = p.days[new Date(dateKey+'T00:00:00').getDay()];
     if(!v) return;
     const c = siCell(v);
-    if(c) cells.push({ empId: p.empId, dateKey, ...c });
+    if(c) cells.push({ empId: p.empId, dateKey, ...c, workDay: !!c.timeIn });
     else bad.push(`${p.name} (${dayName(dateKey)}): ${v}`);
   }));
   if(bad.length){ alert('صحّح الخانات دي الأول:\n' + bad.join('\n')); return; }
   if(!cells.length){ alert('مفيش حاجة تتحفظ'); return; }
+  // نفتكر اسم الشيت لكل موظف للمرة الجاية
+  for(const p of chosen){ try { await fsUpd('employees', p.empId, { sheetName: p.name }); } catch(e){} }
   showLoader(true);
   try {
     await ensureSince(dates[0]);
@@ -4143,7 +4168,7 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   if(!sh) sh = { start:'09:00', end:'17:00', hours:8, graceMins:15, offDays:[5], name:'افتراضي' };
 
   const dow = new Date(dateKey + 'T00:00:00').getDay();
-  if(sh.offDays && sh.offDays.includes(dow)){
+  if(!dailyRec?.workDay && sh.offDays && sh.offDays.includes(dow)){
     return offWork('عمل يوم راحة', emp, dateKey, dailyRec, punches, bId, sh) || mkDay(dateKey, 'راحة', 0, 0, 0, 0, 0, sh, '—', '—');
   }
 
@@ -4640,6 +4665,9 @@ function renderEmployeeHistory(){
     <div class="field" style="max-width:160px"><label>من</label><input type="date" id="empRepFrom" value="${UI.empRepFrom || ''}"></div>
     <div class="field" style="max-width:160px"><label>إلى</label><input type="date" id="empRepTo" value="${UI.empRepTo || ''}"></div>
     <button class="btn btn-primary" onclick="generateEmployeeReport()">🔄 تحديث</button>
+<button class="btn btn-outline" onclick="empMonth(0)">الشهر ده</button>
+<button class="btn btn-outline" onclick="empMonth(-1)">الشهر اللي فات</button>
+<button class="btn btn-success" onclick="openDayEdit(UI.empReportId, today())">✏️ إذن / تعديل / تبديل يوم</button>
     <button class="btn btn-whatsapp" onclick="shareEmployeeWhatsApp()" ${!lastEmpReport ? 'disabled' : ''}>📤 واتساب</button>
   ` : '';
   const header = `<div class="card">
@@ -4872,7 +4900,7 @@ function renderEmployeeHistory(){
                 </tr>`;
               }
               if(d.status === 'راحة'){
-                return `<tr style="background:#f3f4f6">
+                return `<tr onclick="openDayEdit(UI.empReportId, '${d.dateKey}')" style="cursor:pointer;background:#f3f4f6">
                   <td>${d.dateKey}<br><span class="muted" style="font-size:11px">${dayName(d.dateKey)}</span></td>
                   <td colspan="8" style="text-align:center"><span class="badge b-gray">💤 يوم راحة</span></td>
                 </tr>`;
@@ -4885,7 +4913,7 @@ function renderEmployeeHistory(){
               const workTxt = ['غياب','راحة'].includes(d.status) ? '—' : fmtMins(d.workMins);
               const lateTxt = d.lateness > 0 ? `<b style="color:var(--danger)">${fmtMins(d.lateness)}</b>` : '0';
               const cls = d.status === 'منتظم' ? 'b-green' : d.status === 'تأخير' ? 'b-red' : d.status === 'غياب' ? 'b-gray' : d.status === 'أجازة' ? 'b-blue' : d.status === 'مهمة' ? 'b-purple' : d.status === 'راحة' ? 'b-gray' : 'b-orange';
-              return `<tr>
+              return `<tr onclick="openDayEdit(UI.empReportId, '${d.dateKey}')" style="cursor:pointer">
                 <td>${d.dateKey}<br><span class="muted" style="font-size:11px">${dayName(d.dateKey)}</span></td>
                 <td><span class="badge b-gray" style="font-size:10px">${shiftTxt}</span></td>
                 <td>${t12(d.timeIn) || '—'}</td>
@@ -4927,6 +4955,63 @@ function generateEmployeeReport(){
 }
 function exportEmployeeReport(){ alert('استخدم زر Excel في صفحة التقارير'); }
 function selectEmpBranch(v){ UI.empBranchFilter = v; UI.empReportId = ''; lastEmpReport = null; renderPage(); }
+function empMonth(k){
+  const n = new Date(), a = new Date(n.getFullYear(), n.getMonth()+k, 1), b = k ? new Date(n.getFullYear(), n.getMonth()+k+1, 0) : n;
+  $('empRepFrom').value = UI.empRepFrom = localKey(a); $('empRepTo').value = UI.empRepTo = localKey(b);
+  generateEmployeeReport();
+}
+const dayRec = (empId, dateKey) => DB.daily.find(d => d.empId === empId && d.dateKey === dateKey);
+async function openDayEdit(empId, dateKey){
+  if(!can('daily_edit')){ alert('مالكش صلاحية التعديل'); return; }
+  const emp = DB.employees.find(e => e.id === empId); if(!emp) return;
+  await ensureSince(dateKey);
+  const r = dayRec(empId, dateKey) || {}, bId = r.branchId || emp.branchId;
+  const shifts = DB.shifts.filter(x => x.branchId === bId);
+  const opt = (v, t, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`;
+  const time = (id, v) => `<input type="text" data-t24 id="${id}" value="${v || ''}">`;
+  const field = (label, html) => `<div class="field" style="margin-bottom:10px"><label>${label}</label>${html}</div>`;
+  showModal(`<div class="modal-header">✏️ ${esc(emp.name)}</div>
+    ${field('اليوم', `<input type="date" value="${dateKey}" onchange="openDayEdit('${empId}', this.value)">`)}
+    ${field('اليوم ده', `<select id="deKind">${[['present','شغل'],['leave','أجازة'],['absent','غياب'],['mission','مهمة']].map(([v,t]) => opt(v,t,r.status || 'present')).join('')}</select>`)}
+    ${field('شيفت جاهز (اختياري)', `<select onchange="const [a,b] = this.value.split('|'); if(a){ $('deIn').value = a; $('deOut').value = b; }"><option value="">—</option>${shifts.map(x => `<option value="${x.start}|${x.end}">${esc(x.name)} (${t12(x.start)} - ${t12(x.end)})</option>`).join('')}</select>`)}
+    ${field('ميعاد الدخول', time('deIn', r.timeIn))}
+    ${field('ميعاد الخروج', time('deOut', r.timeOut))}
+    ${field('الإذن', `<select id="dePerm">${Object.keys(PERM).map(k => opt(k, PERM[k], permKey(r))).join('')}</select>`)}
+    ${field('عدد ساعات الإذن', `<input type="number" id="deHours" min="0" max="24" step="0.5" value="${r.permHours || ''}">`)}
+    ${field('السبب / ملاحظات (لازم مع الإذن)', `<input id="deNotes" value="${esc(r.notes || '')}">`)}
+    ${field('تبديل: اليوم ده شغل بدل يوم (اليوم التاني هيبقى أجازة)', `<input type="date" id="deSwap">`)}
+    <div class="modal-actions"><button class="btn btn-success" onclick="saveDayEdit('${empId}','${dateKey}')">💾 حفظ</button>
+    <button class="btn btn-outline" onclick="closeModal()">إلغاء</button></div>`);
+}
+async function saveDayEdit(empId, dateKey){
+  const emp = DB.employees.find(e => e.id === empId), old = dayRec(empId, dateKey);
+  const bId = old?.branchId || emp.branchId, status = $('deKind').value, swap = $('deSwap').value;
+  const [permType, permKind = ''] = $('dePerm').value.split(':');
+  const base = { branchId: bId, empId, confirmed: true, updatedBy: currentUser.name, updatedAt: Date.now() };
+  const data = { ...base, dateKey, status, workDay: status === 'present', permType, permKind,
+    permHours: num($('deHours').value), notes: $('deNotes').value.trim(),
+    shiftId: old?.shiftId || emp.shiftId || getBranch(bId)?.defaultShiftId || '',
+    timeIn: status === 'present' ? $('deIn').value : '', timeOut: status === 'present' ? $('deOut').value : '' };
+  if(swap && (swap === dateKey || status !== 'present')){ alert('التبديل: اختار "شغل" ويوم تاني غير ده'); return; }
+  if(isLocked(old) && !canEditSched(dateKey, bId) && (data.timeIn !== old.timeIn || data.timeOut !== old.timeOut)){ alert('ميعاد اليوم ده مقفول'); return; }
+  const err = validateCardData(data); if(err){ alert(err); return; }
+  const put = async d => { const o = dayRec(empId, d.dateKey);
+    if(o){ await fsUpd('daily', o.id, d); Object.assign(o, d); } else DB.daily.push(await fsAdd('daily', d)); };
+  showLoader(true);
+  try {
+    if(swap){
+      await ensureSince(swap);
+      const o = dayRec(empId, swap);
+      if(isLocked(o) && !canEditSched(swap, bId)){ alert('اليوم التاني مقفول'); return; }
+    }
+    await put(data);
+    if(swap) await put({ ...base, dateKey: swap, status: 'leave', workDay: false, permType: 'none', permKind: '', permHours: 0, timeIn: '', timeOut: '', notes: 'تبديل مع ' + dateKey });
+    writeLog('تعديل يوم', 'daily', { dateKey }, emp.name + (swap ? ' — تبديل مع ' + swap : ''));
+    closeModal();
+    if(activePage === 'employee') generateEmployeeReport(); else renderPage();
+  } catch(e){ alert('❌ ' + e.message); }
+  finally { showLoader(false); }
+}
 function selectEmployee(id){ UI.empReportId = id; lastEmpReport = null; renderPage(); }
 function clearEmpSelection(){ UI.empReportId = ''; lastEmpReport = null; renderPage(); }
 
@@ -5692,7 +5777,7 @@ const api = {
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
   setDailyBranch, setDailyDate, setDailyFilter, setStatus, saveCard, saveAll, copyFromYesterday, togglePermField, markAllPresent, changeLogin, setDevRange, pullDevice, showDevicePunches,
-  openSchedImport, readSchedFile, applySchedImport, setSchedFrom, setSchedEmp, setSchedCell,
+  empMonth, openDayEdit, saveDayEdit, openSchedImport, readSchedFile, applySchedImport, setSchedFrom, setSchedEmp, setSchedCell,
   setDailySearch, setEmpSearch, setUpSearch, setUpBranchFilter, autoFillFromPunches,
   handleUpload, genRank, exportRank, genPerms, exportPerms, printPerms, generateReport, exportReport, viewBranchToday,
   transferEmp, confirmTransfer, deactivateEmp, confirmDeactivate, reactivateEmp,
