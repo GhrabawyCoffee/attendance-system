@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>سحب بيانات Firebase</title>
+<style>body{font-family:Tahoma,sans-serif;max-width:420px;margin:30px auto;padding:0 16px}input,button{width:100%;box-sizing:border-box;padding:10px;margin:6px 0;font-size:16px}#out{white-space:pre-line;line-height:1.9}</style></head>
+<body>
+<h2>سحب بيانات النظام القديم</h2>
+<input id="email" dir="ltr" placeholder="إيميل الأدمن القديم (Firebase)">
+<input id="pass" dir="ltr" type="password" placeholder="كلمة المرور">
+<button id="go">نزّل النسخة الاحتياطية</button>
+<div id="out"></div>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getFirestore, collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getAuth, signInWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+const app = initializeApp({ apiKey:"AIzaSyBla94ZCx9oaTMm1-tmehyVx-Pyn-_zz3g", authDomain:"attendance-system-403c3.firebaseapp.com", projectId:"attendance-system-403c3" });
+const db = getFirestore(app), auth = getAuth(app);
+const $ = id => document.getElementById(id);
+$('go').onclick = async () => {
+  const out = $('out'); $('go').disabled = true; out.textContent = 'جاري الدخول…';
+  try {
+    const u = $('email').value.trim();
+    await signInWithEmailAndPassword(auth, u.includes('@') ? u : u.toLowerCase() + '@attendance.local', $('pass').value);
+    const data = { users: [] }, counts = {};
+    for(const c of ['branches','shifts','employees','punches','daily','holidays','hr','settings']){
+      out.textContent += '\nبيسحب ' + c + '…';
+      const rows = (await getDocs(collection(db, c))).docs.map(d => ({ ...d.data(), id: d.id }));
+      counts[c] = rows.length; data[c] = c === 'settings' ? (rows[0] || {}) : rows;
+      out.textContent += ' ' + rows.length;
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ version:'3.2', app:'attendance-system', exportedAt:Date.now(), counts, data })], { type:'application/json' }));
+    a.download = 'backup_firebase.json'; document.body.appendChild(a); a.click(); a.remove();
+    out.textContent += '\n\n✅ نزل الملف backup_firebase.json';
+  } catch(e){
+    out.textContent += '\n\n❌ ' + (e.code === 'resource-exhausted' ? 'حد Firebase اليومي خلص، جرب بكرة بعد 10 الصبح.' : e.message);
+  }
+  $('go').disabled = false;
+};
+</script>
+</body>
+</html>
