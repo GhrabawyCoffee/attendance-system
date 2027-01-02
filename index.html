@@ -3662,6 +3662,9 @@ async function transferEmp(empId){
       <label>ملاحظات</label>
       <input id="transferReason">
     </div>
+    ${can('punch_read') ? `<label style="display:block;margin:6px 0"><input type="checkbox" id="fpMove" checked> انقل بصمة الصباع لجهاز الفرع الجديد</label>
+    <label style="display:block;margin:6px 0 12px"><input type="checkbox" id="fpDel"> امسحها من جهاز الفرع القديم بعد ما تتنقل</label>
+    ${emp.fpMove ? `<p class="muted">آخر نقل بصمة: ${emp.fpDoneAt === emp.fpMove.at ? esc(emp.fpMsg || 'تم') : 'مستني برنامج السحب'}</p>` : ''}` : ''}
     <div class="modal-actions">
       <button class="btn btn-primary" onclick="confirmTransfer('${empId}')">تأكيد</button>
       <button class="btn btn-outline" onclick="closeModal()">إلغاء</button>
@@ -3681,9 +3684,10 @@ async function confirmTransfer(empId){
     to: toBranchId, toName: branchName(toBranchId),
     date, reason, by: currentUser.name, at: Date.now()
   });
+  const fpMove = $('fpMove')?.checked ? { at: Date.now(), from: emp.branchId, to: toBranchId, delOld: $('fpDel').checked } : null;
   showLoader(true);
   try {
-    await fsUpd('employees', empId, { branchId: toBranchId, transferHistory: history, lastTransfer: date });
+    await fsUpd('employees', empId, { fpMove, branchId: toBranchId, transferHistory: history, lastTransfer: date });
     await loadAll();
     closeModal();
     renderPage();
