@@ -3555,10 +3555,12 @@ function renderEmployeesTab(){
       <div class="form-row">
         <div class="field"><label>الفرع</label><select id="empBAdd" onchange="updateEmpShiftOptions()"><option value="">اختر</option>${branchOpts}</select></div>
         <div class="field"><label>الاسم</label><input id="empName"></div>
-        <div class="field" style="max-width:160px"><label>رقم البصمة</label><input id="empCode"></div>
+        <div class="field" style="max-width:160px"><label>رقم البصمة</label><input id="empCode" inputmode="numeric"></div>
         <div class="field"><label>الشفت</label><select id="empShiftSel"><option value="">—</option></select></div>
         <button class="btn btn-primary" onclick="addEmp()">إضافة</button>
       </div>
+      ${currentUser.branchId ? '' : `<div class="muted" style="margin-top:8px">آخر كود: <b>${nextCode().last}</b> — المتاح: <b>${nextCode().next}</b> <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('empCode').value='${nextCode().next}'">استخدمه</button></div>`}
+      ${can('punch_read') ? '<label style="display:block;margin-top:8px"><input type="checkbox" id="fpAdd" checked> ضيفه على جهاز بصمة الفرع (الكود والاسم)</label>' : ''}
     </div>
     <div class="form-row mt-3">
       <div class="field" style="max-width:240px">
@@ -3598,16 +3600,26 @@ function updateEmpShiftOptions(){
   const shifts = DB.shifts.filter(s => s.branchId === bId);
   sel.innerHTML = '<option value="">—</option>' + shifts.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
 }
+function nextCode(){
+  const used = new Set(DB.employees.map(e => +e.code).filter(n => Number.isInteger(n) && n > 0));
+  const all = [...used].sort((a,b) => a - b);
+  // الأرقام الشاذة (زي 10116 لوحده) ما تتحسبش آخر كود
+  const last = [...all].reverse().find((n, i, r) => r[i+1] === undefined || n - r[i+1] <= 50) || 0;
+  let next = last + 1; while(used.has(next)) next++;
+  return { last, next };
+}
 async function addEmp(){
   const bId = $('empBAdd').value;
   const name = $('empName').value.trim();
   const code = $('empCode').value.trim();
   const shiftId = $('empShiftSel').value;
   if(!bId || !name || !code){ alert('أكمل الحقول المطلوبة'); return; }
-  if(DB.employees.some(e => e.branchId === bId && norm(e.code) === norm(code) && e.active !== false)){ alert('رقم البصمة مستخدم'); return; }
+  const owner = DB.employees.find(e => norm(e.code) === norm(code) && e.active !== false);
+  if(owner){ alert(`الكود ${code} مستخدم: ${owner.name} — ${branchName(owner.branchId)}`); return; }
+  const fpAdd = $('fpAdd')?.checked ? { at: Date.now() } : null;
   showLoader(true);
   try {
-    await fsAdd('employees', { branchId:bId, name, code, shiftId, active: true, createdAt: Date.now() });
+    await fsAdd('employees', { branchId:bId, name, code, shiftId, fpAdd, active: true, createdAt: Date.now() });
     await loadAll();
     renderPage();
   } catch(e){ alert(e.message); }
