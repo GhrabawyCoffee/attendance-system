@@ -1331,7 +1331,8 @@ function renderDaily(){
       </div>
 
       <button class="btn btn-outline btn-sm" style="width:100%;margin-bottom:6px" onclick="openDayEdit('${e.id}', '${date}')">✏️ إذن / تعديل / تبديل يوم</button>
-          <small class="muted">أذونات الشهر: ${DB.daily.filter(d => d.empId === e.id && d.dateKey.slice(0,7) === date.slice(0,7) && d.permType && d.permType !== 'none').length} من ${PERM_LIMIT}</small>
+          ${dayNote(e, rec, date, bId)}
+      <small class="muted">أذونات الشهر: ${DB.daily.filter(d => d.empId === e.id && d.dateKey.slice(0,7) === date.slice(0,7) && d.permType && d.permType !== 'none').length} من ${PERM_LIMIT}</small>
       <input type="text" class="f-notes" value="${esc(notes)}" placeholder="📝 ملاحظات (سبب الإذن إجباري)" onchange="saveCard('${e.id}')">
     </div>`;
   }).join('');
@@ -1344,6 +1345,7 @@ function renderDaily(){
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         ${autoFillBtn}
+        ${isAdm() ? '<button class="btn btn-outline btn-sm" onclick="openLock()">🔒 قفل المواعيد</button>' : ''}
         <button class="btn btn-outline btn-sm" onclick="openSchedImport('${bId}')">📄 رفع جدول Excel</button>
         <button class="btn btn-outline btn-sm" onclick="markAllPresent('${bId}','${date}')">✅ الكل حاضر</button>
         <button class="btn btn-outline btn-sm" onclick="copyFromYesterday('${bId}','${date}')">📋 نسخ من الأمس</button>
@@ -4116,8 +4118,58 @@ function assignWorkDays(){
 }
 const diffWords = (n, f) => !n ? '0' : (n > 0 ? 'ناقص ' : 'زيادة ') + f(Math.abs(n));
 // فتح مؤقت للجدول: لفرع وأيام محددة، لحد تاريخ معين
+const lockRule = bId => DB.settings?.lock?.branches?.[bId] || DB.settings?.lock?.all;
+function dayNote(e, rec, date, bId){
+  const base = getShift(e.shiftId || getBranch(bId)?.defaultShiftId), sh = getShift(rec.shiftId) || base;
+  const a = rec.timeIn || sh?.start, b = rec.timeOut || sh?.end;
+  if(!a || !b || (rec.status && rec.status !== 'present')) return '';
+  const span = (timeToMins(b) - timeToMins(a) + 1440) % 1440, out = [];
+  if(base && (a !== base.start || b !== base.end)) out.push(`🔁 شيفته اتغير من ${t12(base.start)} – ${t12(base.end)} إلى ${t12(a)} – ${t12(b)}`);
+  const h = rec.permType === 'hour' ? Math.round(num(rec.permHours)*60) : 0;
+  if(h && DB.settings?.compFrom && date >= DB.settings.compFrom){
+    const move = (t, m) => { const x = (timeToMins(t) + m + 1440) % 1440; return t12(String(Math.floor(x/60)).padStart(2,'0') + ':' + String(x%60).padStart(2,'0')); };
+    const k = rec.permKind;
+    out.push('⏱ هيعوّض: ' + (k === 'early' ? `ييجي ${move(a, -h)} ويمشي ${move(b, -h)}` : k === 'mid' ? `يمشي ${move(b, h)}` : `ييجي ${move(a, h)} ويمشي ${move(b, h)}`) + ` (${span/60} ساعة)`);
+    const p = can('punch_read') ? DB.punches.filter(x => x.empId === e.id && x.dateKey === date).map(x => +x.timeMs) : [];
+    if(p.length > 1){
+      const short = span - (k === 'mid' ? h : 0) - Math.round((Math.max(...p) - Math.min(...p)) / 60000);
+      // الخروج أثناء اليوم محتاج بصمات الخروج والرجوع، فبنعرض من أول لآخر بصمة
+      if(k !== 'mid') out.push(short <= (sh?.graceMins || 0) ? '✅ عوّض' : `❌ عليه عجز ${short} دقيقة`);
+    }
+  }
+  return out.map(x => `<div style="font-size:12px;margin:4px 0;font-weight:700">${x}</div>`).join('');
+}
+function openLock(){
+  if(!isAdm()) return;
+  showModal(`<div class="modal-header">🔒 قفل مواعيد الجدول</div>
+    <div class="field"><label>الفرع</label><select id="lkBranch"><option value="">كل الفروع</option>${DB.branches.map(b => `<option value="${b.id}">${esc(b.name)}${DB.settings?.lock?.branches?.[b.id] ? ' (ليه إعداد خاص)' : ''}</option>`).join('')}</select></div>
+    <div class="field"><label>الحالة</label><select id="lkMode"><option value="locked">مقفول بعد الحفظ</option><option value="window">مفتوح لمدة</option><option value="open">مفتوح على طول</option><option value="inherit">الفرع يمشي على الإعداد العام</option></select></div>
+    <div class="field"><label>مهلة التصليح بعد الحفظ (دقيقة)</label><input type="number" id="lkMins" min="0" value="${DB.settings?.lock?.all?.mins ?? LOCK_MIN}"></div>
+    <p class="muted">الخانتين الجايين لـ "مفتوح لمدة" بس:</p>
+    <div class="field"><label>أيام الجدول من يوم</label><input type="date" id="lkFrom" value="${today()}"><select id="lkDays"><option value="1">يوم واحد</option><option value="7">أسبوع</option></select></div>
+    <div class="field"><label>مفتوح لمدة كام ساعة من دلوقتي</label><input type="number" id="lkHours" min="1" value="3"></div>
+    <div class="field"><label>تعويض الأذونات يبدأ من يوم (فاضي = من غير تعويض)</label><input type="date" id="lkComp" value="${DB.settings?.compFrom || today()}"></div>
+    <div class="modal-actions"><button class="btn btn-primary" onclick="saveLock()">حفظ</button><button class="btn btn-outline" onclick="closeModal()">إلغاء</button></div>`);
+}
+async function saveLock(){
+  if(!isAdm()) return;
+  const id = $('lkBranch').value, mode = $('lkMode').value, from = $('lkFrom').value;
+  const lock = { all: DB.settings?.lock?.all || null, branches: { ...DB.settings?.lock?.branches } };
+  const rule = { mode, mins: Math.max(0, num($('lkMins').value)) };
+  if(mode === 'window'){
+    const end = new Date(from + 'T12:00:00'); end.setDate(end.getDate() + +$('lkDays').value - 1);
+    Object.assign(rule, { from, to: localKey(end), until: Date.now() + num($('lkHours').value) * 3600000 });
+  }
+  if(!id){ if(mode === 'inherit') return alert('اختار فرع'); lock.all = rule; }
+  else if(mode === 'inherit') delete lock.branches[id];
+  else lock.branches[id] = rule;
+  try { await saveMaintenanceSettings({ lock, compFrom: $('lkComp').value }); closeModal(); renderPage(); }
+  catch(e){ alert('ما اتحفظش: ' + e.message); }
+}
 function canEditSched(dateKey, bId){
   if(can('sched_edit')) return true;
+  const r = lockRule(bId);
+  if(r?.mode === 'open' || (r?.mode === 'window' && dateKey >= r.from && dateKey <= r.to && Date.now() <= r.until)) return true;
   const o = currentUser?.schedOpen;
   return !!(o && dateKey >= o.from && dateKey <= o.to && today() <= o.until && (!o.branchId || o.branchId === bId));
 }
@@ -4174,7 +4226,7 @@ function lockScheduleInputs(){
     card.querySelectorAll('.f-in, .f-out').forEach(i => i.parentElement.querySelectorAll('select, input').forEach(x => { x.disabled = true; x.title = 'الجدول مقفول'; }));
   });
 }
-const isLocked = old => !!(old?.timeIn && old?.timeOut && Date.now() - (old.scheduleAt || 0) > LOCK_MIN*60000);
+const isLocked = old => !!(old?.timeIn && old?.timeOut && Date.now() - (old.scheduleAt || 0) > (lockRule(old.branchId)?.mins ?? LOCK_MIN)*60000);
 function calcDay(emp, dateKey, dailyRec, punches, branchId){
   if(isHoliday(dateKey)){
     const worked = offWork('عمل في إجازة', emp, dateKey, dailyRec, punches, branchId || emp.branchId);
@@ -4246,7 +4298,8 @@ function calcDay(emp, dateKey, dailyRec, punches, branchId){
   const workMins = Math.round((dtOut - dtIn) / 60000);
   const shiftMins = Math.round(sh.hours * 60);
   let excusedMins = 0;
-  if(permType === 'hour') excusedMins = Math.round(permHours * 60);
+  // من تاريخ التعويض: إذن الساعات بيرحّل الميعاد ومبيقللش الساعات المطلوبة
+  if(permType === 'hour' && !(DB.settings?.compFrom && dateKey >= DB.settings.compFrom)) excusedMins = Math.round(permHours * 60);
   const shiftStartMs = dtAt(dateKey, sh.start).getTime() + permMinsOf(dailyRec, false)*60000;
   let diff = Math.round((dtIn.getTime() - shiftStartMs) / 60000);
   if(diff < -720) diff += 1440;
@@ -5917,7 +5970,7 @@ async function changeMaintenancePassword(){
 }
 
 const api = {
-  saveCalcRule, deleteCalcRule, loadLogs, setCalcOption, applyRole, editUser, saveUser, deleteUser, saveControl, openSched, saveSched, confirmUpload, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
+  saveCalcRule, deleteCalcRule, loadLogs, setCalcOption, applyRole, editUser, saveUser, deleteUser, saveControl, openSched, saveSched, openLock, saveLock, confirmUpload, doLogin, doLogout, toggleSidebar, navigateTo, renderPage,
   setSettingsTab, submitAddBranch, openAddBranchModal, setDefaultShift, editBranchPass, deleteBranch,
   autoShiftHours, addShift, deleteShift,
   updateEmpShiftOptions, addEmp, setEmpShift, deleteEmp, importEmployees,
