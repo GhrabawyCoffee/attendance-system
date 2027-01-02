@@ -621,7 +621,8 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const auth2 = getAuth(initializeApp(firebaseConfig, 'creator'));
 const toEmail = u => u.includes('@') ? u : u.toLowerCase() + '@attendance.local';
-const PERMS = { sched_edit:'تعديل الجدول بعد الحفظ', perm_extra:'تجاوز حد الأذونات (العدد من صفحة التحكم)', daily_view:'عرض التسجيل اليومي', daily_edit:'تسجيل وتعديل اليومي', autofill:'ملء تلقائي من البصمة', punch_read:'رؤية أوقات البصمة',
+const PERMS = { sched_edit:'تعديل الجدول بعد الحفظ', perm_extra:'تجاوز حد الأذونات (العدد من صفحة التحكم)', daily_view:'عرض التسجيل اليومي', daily_edit:'تسجيل وتعديل اليومي', autofill:'ملء تلقائي من البصمة', punch_read:'رؤية كل ما يخص البصمة',
+  dash_todo:'الرئيسية: محتاج تصرّف', dash_branches:'الرئيسية: مقارنة الفروع', dash_charts:'الرئيسية: الرسوم البيانية', dash_team:'الرئيسية: فريق الفرع النهاردة',
   hr_view:'عرض السلف والجزاءات', hr_edit:'إضافة وتعديل السلف', hr_del:'حذف السلف', upload:'رفع البصمة',
   reports_view:'التقارير وسجل الموظف', export:'تصدير وطباعة وإرسال', compare_view:'المقارنة',
   emp_view:'عرض الموظفين', emp_edit:'إضافة وتعديل ونقل الموظفين', emp_del:'حذف الموظفين',
@@ -1114,56 +1115,80 @@ function dashCharts(ids, emps, n, missing){
     bars('أذونات الشهر', perms.map(([nm,v]) => [nm, v, PERM_LIMIT, v + ' من ' + PERM_LIMIT]), 'مفيش أذونات الشهر ده.')}${
     bars('أكتر غياب الشهر ده', abs.map(([nm,v]) => [nm, v, abs[0][1], v + ' يوم']), 'مفيش غياب الشهر ده.')}</div>`;
 }
+function setDashBranch(v){ UI.dashBranch = v; renderPage(); }
 function renderDashboard(){
-  const t = today(), mine = currentUser.branchId;
-  const branches = DB.branches.filter(b => !mine || b.id === mine);
+  const t = today(), mine = currentUser.branchId, month = t.slice(0,7), see = can('punch_read');
+  const sel = mine || (DB.branches.some(b => b.id === UI.dashBranch) ? UI.dashBranch : '');
+  const branches = DB.branches.filter(b => !sel || b.id === sel);
   const ids = new Set(branches.map(b => b.id));
   const emps = DB.employees.filter(e => ids.has(e.branchId) && e.active !== false);
   const panel = (title, body) => `<div class="card dash-panel"><div class="card-title">${title}</div>${body}</div>`;
-  const stat = (n, label) => `<div class="stat dash-stat"><div class="stat-value">${n}</div><div class="stat-label">${label}</div></div>`;
-  const list = (rows, empty) => rows.length
-    ? `<ul class="dash-list">${rows.slice(0,12).map(r => `<li><span>${esc(r[0])}</span><small>${esc(r[1])}</small></li>`).join('')}</ul>${rows.length > 12 ? `<small>و ${rows.length - 12} كمان</small>` : ''}`
-    : `<p class="dash-empty">${empty}</p>`;
+  const stat = (n, label, note, color) => `<div class="stat dash-stat" style="border-top:4px solid ${color}"><div class="stat-value">${n}</div><div class="stat-label">${label}</div><small class="muted">${note || '&nbsp;'}</small></div>`;
+  const table = (head, rows) => `<div class="table-wrap"><table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+  const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
+  const hm = ms => new Date(ms).toLocaleTimeString('ar-EG', { hour:'2-digit', minute:'2-digit' });
   const actions = pages().filter(p => p.id !== 'dashboard')
     .map(p => `<button class="btn btn-outline" onclick="navigateTo('${p.id}')">${p.label}</button>`).join('');
+  const picker = !mine && DB.branches.length > 1 ? `<select class="no-print" style="max-width:240px;margin-top:10px" onchange="setDashBranch(this.value)"><option value="">كل الفروع</option>${DB.branches.map(b => `<option value="${b.id}" ${b.id === sel ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>` : '';
   let html = `<div class="dash-hero">
       <h2>أهلاً ${esc(currentUser.name)}</h2>
-      <p>${dayName(t)} ${t}، ${mine ? esc(branchName(mine)) : 'كل الفروع'}${isHoliday(t) ? '، إجازة رسمية: ' + esc(getHoliday(t).name) : ''}</p>
+      <p>${dayName(t)} ${t}، ${sel ? esc(branchName(sel)) : 'كل الفروع'}${isHoliday(t) ? '، إجازة رسمية: ' + esc(getHoliday(t).name) : ''}</p>${picker}
     </div>
-    <div class="dash-actions">${actions}</div>`;
+    <div class="dash-actions no-print">${actions}</div>`;
   let panels = '';
   if(can('daily_view')){
-    const recs = new Map(DB.daily.filter(d => d.dateKey === t && ids.has(d.branchId)).map(d => [d.empId, d]));
-    const n = { present:0, absent:0, leave:0, mission:0 }, missing = [], away = [];
-    const names = { absent:'غياب', leave:'أجازة', mission:'مهمة' };
-    emps.forEach(e => {
-      const r = recs.get(e.id);
-      const s = getEmpLeaveForDay(e.id, t) ? 'leave' : r ? (r.status || 'present') : null;
-      if(!s){ missing.push([e.name, branchName(e.branchId)]); return; }
-      n[s]++;
-      if(s !== 'present') away.push([e.name, names[s]]);
-    });
-    html += `<div class="stats">${stat(emps.length,'الموظفين')}${stat(n.present,'حاضر')}${stat(n.absent,'غياب')}${stat(n.leave,'أجازة')}${stat(n.mission,'مهمة')}${stat(missing.length,'لسه ما اتسجلش')}</div>`;
-    html += dashCharts(ids, emps, n, missing.length);
-    panels += panel('لسه ما اتسجلوش النهاردة', list(missing, emps.length ? 'كل الموظفين اتسجلوا.' : 'مفيش موظفين لسه.'));
-    panels += panel('غياب وأجازات ومهمات النهاردة', list(away, 'مفيش.'));
-    if(branches.length > 1){
-      panels += panel('تسجيل الفروع النهاردة', branches.map(b => {
-        const mineEmps = emps.filter(e => e.branchId === b.id);
-        const done = mineEmps.filter(e => recs.has(e.id) || getEmpLeaveForDay(e.id, t)).length;
-        const pc = mineEmps.length ? Math.round(done / mineEmps.length * 100) : 0;
-        return `<button class="dash-branch" onclick="viewBranchToday('${b.id}')"><span>${esc(b.name)}</span><small>${done} من ${mineEmps.length}</small><i><b style="width:${pc}%"></b></i></button>`;
-      }).join(''));
+    const punches = new Map();
+    if(see) DB.punches.forEach(p => { if(p.dateKey === t && ids.has(p.branchId)){ const x = punches.get(p.empId); punches.set(p.empId, x ? [Math.min(x[0], p.timeMs), Math.max(x[1], p.timeMs)] : [+p.timeMs, +p.timeMs]); } });
+    const statusOn = key => { const m = new Map(DB.daily.filter(d => d.dateKey === key && ids.has(d.branchId)).map(d => [d.empId, d]));
+      return e => getEmpLeaveForDay(e.id, key) ? 'leave' : m.has(e.id) ? (m.get(e.id).status || 'present') : null; };
+    const now = statusOn(t), y = new Date(); y.setDate(y.getDate() - 1);
+    const before = statusOn(localKey(y));
+    const n = { present:0, absent:0, leave:0, mission:0 }, missing = [];
+    emps.forEach(e => { const k = now(e); if(k) n[k]++; else missing.push(e); });
+    const punched = emps.filter(e => punches.has(e.id));
+    const diff = k => { const d = n[k] - emps.filter(e => before(e) === k).length; return d ? `${d > 0 ? '▲' : '▼'} ${Math.abs(d)} عن امبارح` : 'زي امبارح'; };
+    const monthRecs = DB.daily.filter(r => r.dateKey.startsWith(month) && ids.has(r.branchId));
+    const permsN = monthRecs.filter(r => r.permType && r.permType !== 'none').length;
+    html += `<div class="stats">${stat(emps.length, 'الموظفين', '', '#64748b')}${see ? stat(punched.length, 'بصموا النهاردة', pct(punched.length, emps.length) + '% من الموظفين', '#2563eb') : ''}${stat(n.present, 'حاضر', diff('present'), '#0f9f7a')}${stat(n.absent, 'غياب', diff('absent'), '#e5484d')}${stat(n.leave + n.mission, 'أجازة ومهمة', '', '#8b5cf6')}${stat(missing.length, 'لسه ما اتسجلش', '', '#d97706')}${stat(permsN, 'أذونات الشهر', '', '#0891b2')}</div>`;
+
+    // محتاج تصرّف
+    const names = list => list.slice(0,5).map(e => esc(e.name)).join('، ') + (list.length > 5 ? ` و${list.length - 5} كمان` : '');
+    const todo = [], add = (text, list, go) => { if(list.length) todo.push(`<li><span><b>${list.length}</b> ${text}<br><small class="muted">${names(list)}</small></span>${go ? `<button class="btn btn-outline btn-sm no-print" onclick="${go}">افتح</button>` : ''}</li>`); };
+    const open = sel ? `viewBranchToday('${sel}')` : `navigateTo('daily')`;
+    add('متسجل غياب وهو باصم', punched.filter(e => now(e) === 'absent'), open);
+    add('باصم ولسه ما اتسجلش', missing.filter(e => punches.has(e.id)), open);
+    add(see ? 'لا بصمة ولا تسجيل' : 'لسه ما اتسجلش', missing.filter(e => !punches.has(e.id)), open);
+    const many = (test, min) => emps.filter(e => monthRecs.filter(r => r.empId === e.id && test(r)).length >= min);
+    add('وصلوا لحد الأذونات الشهر ده', many(r => r.permType && r.permType !== 'none', PERM_LIMIT));
+    add('غابوا 3 أيام أو أكتر الشهر ده', many(r => r.status === 'absent', 3));
+    if(see && can('upload')) add('جهاز بصمة واقف أو فيه خطأ', (DB.devices || []).filter(d => ids.has(d.branchId) && (d.ok === false || !d.lastSync || Date.now() - d.lastSync > 15 * 60000)));
+    if(can('dash_todo')) html += panel('محتاج تصرّف منك', todo.length ? `<ul class="dash-list">${todo.join('')}</ul>` : '<p class="dash-empty">كله تمام، مفيش حاجة مستنياك.</p>');
+
+    if(branches.length > 1 && can('dash_branches')){
+      const rows = branches.map(b => {
+        const own = emps.filter(e => e.branchId === b.id), recs = monthRecs.filter(r => r.branchId === b.id);
+        const done = own.filter(e => now(e)).length;
+        return { b, own: own.length, done, p: own.filter(e => punches.has(e.id)).length, a: own.filter(e => now(e) === 'absent').length,
+          month: pct(recs.filter(r => (r.status || 'present') === 'present').length, recs.length),
+          perms: recs.filter(r => r.permType && r.permType !== 'none').length };
+      }).sort((a, b) => pct(a.done, a.own) - pct(b.done, b.own));
+      html += panel('مقارنة الفروع (الأقل تسجيلاً فوق)', table(['الفرع','الموظفين',...(see ? ['بصموا'] : []),'غياب','تسجيل النهاردة','حضور الشهر','أذونات الشهر'],
+        rows.map(r => `<tr style="cursor:pointer" onclick="viewBranchToday('${r.b.id}')"><td><b>${esc(r.b.name)}</b></td><td>${r.own}</td>${see ? `<td>${r.p}</td>` : ''}<td>${r.a}</td><td><b style="color:${r.done < r.own ? '#d97706' : '#0f9f7a'}">${r.done} من ${r.own}</b></td><td>${r.month}%</td><td>${r.perms}</td></tr>`)));
+    }
+    if(can('dash_charts')) html += dashCharts(ids, emps, n, missing.length);
+    if(sel && can('dash_team')){
+      const label = { present:'حاضر', absent:'غياب', leave:'أجازة', mission:'مهمة' };
+      panels += panel('فريق الفرع النهاردة', table(['الموظف','الحالة', ...(see ? ['أول بصمة','آخر بصمة'] : [])], emps.map(e => { const p = punches.get(e.id);
+        return `<tr style="cursor:pointer" onclick="openEmpHistory('${e.id}')"><td>${esc(e.name)}</td><td>${label[now(e)] || 'لسه'}</td>${see ? `<td>${p ? hm(p[0]) : '—'}</td><td>${p && p[1] > p[0] ? hm(p[1]) : '—'}</td>` : ''}</tr>`; })));
     }
   }
   if(can('hr_view')){
-    const month = DB.hr.filter(h => ids.has(h.branchId) && String(h.date).startsWith(t.slice(0,7)));
-    const sum = type => month.filter(h => h.type === type).reduce((a,h) => a + num(h.amount), 0);
-    panels += panel('السلف والجزاءات الشهر ده',
-      `<div class="dash-money"><div><b>${sum('advance')}</b><small>سلف</small></div><div><b>${sum('penalty')}</b><small>جزاءات</small></div></div>`);
+    const rec = DB.hr.filter(h => ids.has(h.branchId) && String(h.date).startsWith(month));
+    const sum = type => rec.filter(h => h.type === type).reduce((a,h) => a + num(h.amount), 0);
+    panels += panel('السلف والجزاءات الشهر ده', `<div class="dash-money"><div><b>${sum('advance')}</b><small>سلف</small></div><div><b>${sum('penalty')}</b><small>جزاءات</small></div></div>`);
   }
-  if(can('upload') || can('compare_view')){
-    panels += panel('آخر رفع للبصمة', list(branches.map(b => [b.name, b.lastUpload ? localKey(b.lastUpload) : 'لسه ما اترفعتش']), 'مفيش فروع.'));
+  if(see && (can('upload') || can('compare_view'))){
+    panels += panel('آخر رفع للبصمة', `<ul class="dash-list">${branches.map(b => `<li><span>${esc(b.name)}</span><small>${b.lastUpload ? localKey(b.lastUpload) : 'لسه ما اترفعتش'}</small></li>`).join('')}</ul>`);
   }
   return html + `<div class="dash-grid">${panels}</div>`;
 }
@@ -1332,7 +1357,7 @@ function renderDaily(){
       <div class="field" style="max-width:240px">
         <label>🔍 بحث</label>
         <div class="search-box">
-          <input type="search" value="${esc(search)}" placeholder="بالاسم أو رقم البصمة" oninput="setDailySearch(this.value)">
+          <input type="search" value="${esc(search)}" placeholder="بالاسم أو الكود" oninput="setDailySearch(this.value)">
         </div>
       </div>
     </div>
@@ -2292,7 +2317,7 @@ function buildEmployeeWhatsAppText(){
   const period = `${from ? fmtDateArFull(from) : 'البداية'} ← ${to ? fmtDateArFull(to) : 'الآن'}`;
   let txt = `━━━━━━━━━━━━━━━━━━\n`;
   txt += `👤 الاسم: ${emp.name}\n`;
-  txt += `🔢 رقم البصمة: ${arNum(emp.code)}\n`;
+  txt += `🔢 كود الموظف: ${arNum(emp.code)}\n`;
   txt += `🏢 الفرع: ${branchName(emp.branchId)}\n`;
   txt += `📅 الفترة: ${period}\n`;
   txt += `━━━━━━━━━━━━━━━━━━\n`;
@@ -3127,9 +3152,9 @@ async function openAddBranchModal(){
 }
 function submitAddBranch(){}
 const ROLES = {
-  'مدير فرع':'daily_view daily_edit hr_view hr_edit reports_view export',
+  'مدير فرع':'dash_todo dash_charts dash_team daily_view daily_edit hr_view hr_edit reports_view export',
   'مسجل حضور':'daily_view daily_edit',
-  'موارد بشرية':'daily_view daily_edit sched_edit hr_view hr_edit hr_del emp_view emp_edit reports_view export holidays punch_read',
+  'موارد بشرية':'dash_todo dash_charts dash_team daily_view daily_edit sched_edit hr_view hr_edit hr_del emp_view emp_edit reports_view export holidays punch_read',
   'محاسب':'hr_view reports_view compare_view export',
   'مسؤول البصمة':'upload reports_view compare_view',
   'مشاهدة فقط':'dash daily_view hr_view reports_view compare_view emp_view'
@@ -3528,13 +3553,13 @@ function renderEmployeesTab(){
       <div class="field" style="max-width:280px">
         <label>🔍 بحث</label>
         <div class="search-box">
-          <input type="search" value="${esc(search)}" placeholder="بالاسم أو رقم البصمة" oninput="setEmpSearch(this.value)">
+          <input type="search" value="${esc(search)}" placeholder="بالاسم أو الكود" oninput="setEmpSearch(this.value)">
         </div>
       </div>
     </div>
     ${list.length ? `
       <div class="table-wrap mt-3">
-        <table><thead><tr><th>رقم البصمة</th><th>الاسم</th><th>الفرع</th><th>الشفت</th><th>الوقت</th><th>إجراءات</th></tr></thead>
+        <table><thead><tr><th>الكود</th><th>الاسم</th><th>الفرع</th><th>الشفت</th><th>الوقت</th><th>إجراءات</th></tr></thead>
         <tbody>${rows}</tbody></table>
       </div>` : `<div class="empty"><div class="empty-icon">👥</div><div class="empty-title">لا يوجد موظفين مطابقين</div></div>`}`;
 }
@@ -4817,7 +4842,7 @@ function renderEmployeeHistory(){
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
               <div style="flex:1">
                 <div style="font-size:15px;font-weight:700;margin-bottom:4px">${esc(e.name)}</div>
-                <div class="muted">رقم البصمة: ${esc(e.code)}</div>
+                <div class="muted">كود الموظف: ${esc(e.code)}</div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
                   <span class="badge b-blue">${dailyCount} تسجيل</span>
                   <span class="badge b-gray">${punchCount} بصمة</span>
@@ -4840,7 +4865,7 @@ function renderEmployeeHistory(){
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
         <div>
           <div style="font-size:22px;font-weight:800">${esc(emp.name)}</div>
-          <div style="font-size:13px;opacity:.85;margin-top:4px">رقم البصمة: ${esc(emp.code)}</div>
+          <div style="font-size:13px;opacity:.85;margin-top:4px">كود الموظف: ${esc(emp.code)}</div>
         </div>
         <div style="text-align:left">
           <div style="font-size:12px;opacity:.85">الحالة</div>
@@ -5556,7 +5581,7 @@ function renderCompare(){
           <div class="report-header">
             <div>
               <div class="report-name">${esc(m.empName)}</div>
-              <div class="muted">رقم البصمة: ${esc(m.empCode)}</div>
+              <div class="muted">كود الموظف: ${esc(m.empCode)}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
               <button class="btn btn-outline btn-sm no-print" onclick="printComparison('${m.empId}')">🖨️ طباعة</button>
@@ -5899,7 +5924,7 @@ const api = {
   setDailyBranch, setDailyDate, setDailyFilter, setStatus, saveCard, saveAll, copyFromYesterday, togglePermField, markAllPresent, changeLogin, setDevRange, pullDevice, showDevicePunches,
   empMonth, openDayEdit, saveDayEdit, openSchedImport, readSchedFile, applySchedImport, setSchedFrom, setSchedEmp, setSchedCell,
   setDailySearch, setEmpSearch, setUpSearch, setUpBranchFilter, autoFillFromPunches,
-  handleUpload, genRank, exportRank, genPerms, exportPerms, printPerms, openPrint, runPrint, closePrint, generateReport, exportReport, viewBranchToday,
+  handleUpload, setDashBranch, genRank, exportRank, genPerms, exportPerms, printPerms, openPrint, runPrint, closePrint, generateReport, exportReport, viewBranchToday,
   transferEmp, confirmTransfer, deactivateEmp, confirmDeactivate, reactivateEmp,
   showEmpDetails, closeModal, openEmpHistory,
   generateEmployeeReport, exportEmployeeReport,
