@@ -1017,7 +1017,7 @@ async function saveControl(reset){
 function pages(){
   return [['dashboard','📊','الرئيسية','dash'],['daily','📅','التسجيل اليومي','daily_view'],['hr','💼','السلف والجزاءات','hr_view'],
     ['settings','⚙️','الإعدادات',''],['uploads','📥','رفع البصمة','upload'],['reports','📈','التقارير','reports_view'],
-    ['employee','👤','سجل الموظف','reports_view'],['rank','🏆','تقييم الفروع','reports_view'],['perms','📝','تقرير الأذونات','reports_view'],['employees','🧑‍💼','الموظفين','emp_view'],['compare','🔍','المقارنة','compare_view'],['calc','⚖️','الحسابات','calc'],['logs','🧾','سجل التعديلات','logs'],['control','🎛️','التحكم','@adm']]
+    ['live','🟢','البصمات المباشرة','punch_read'],['employee','👤','سجل الموظف','reports_view'],['rank','🏆','تقييم الفروع','reports_view'],['perms','📝','تقرير الأذونات','reports_view'],['employees','🧑‍💼','الموظفين','emp_view'],['compare','🔍','المقارنة','compare_view'],['calc','⚖️','الحسابات','calc'],['logs','🧾','سجل التعديلات','logs'],['control','🎛️','التحكم','@adm']]
     .filter(x => x[0] === 'dashboard' || (x[3] ? can(x[3]) : ['branches','shifts','holidays','brand'].some(can)))
     .map(x => ({ id:x[0], icon:x[1], def:x[2], label: DB.settings?.ctl?.pages?.[x[0]] || x[2] }));
 }
@@ -1075,7 +1075,7 @@ function renderPage(){
   setTimeout(lockScheduleInputs, 50);
   const titles = { control:'التحكم', rank:'تقييم الفروع', perms:'تقرير الأذونات', employees:'الموظفين', dashboard:'الرئيسية', daily:'التسجيل اليومي', hr:'💼 السلف والجزاءات', settings:'الإعدادات', uploads:'رفع البصمة', reports:'التقارير', employee:'سجل الموظف', compare:'🔍 المقارنة', calc:'⚖️ الحسابات', logs:'🧾 سجل التعديلات' };
   $('pageTitle').innerHTML = DB.settings?.ctl?.pages?.[activePage] || titles[activePage] || '';
-  const content = { control: renderControl, rank: renderRank, perms: renderPerms, employees: () => `<div class="card">${renderEmployeesTab()}</div>`, dashboard: renderDashboard, daily: renderDaily, hr: renderHr, settings: renderSettings, uploads: renderUploads, reports: renderReports, employee: renderEmployeeHistory, compare: renderCompare, calc: renderCompareSettingsTab, logs: renderLogs };
+  const content = { live: renderLive, control: renderControl, rank: renderRank, perms: renderPerms, employees: () => `<div class="card">${renderEmployeesTab()}</div>`, dashboard: renderDashboard, daily: renderDaily, hr: renderHr, settings: renderSettings, uploads: renderUploads, reports: renderReports, employee: renderEmployeeHistory, compare: renderCompare, calc: renderCompareSettingsTab, logs: renderLogs };
   let banner = '';
   if(DB.settings?.maintenance){
     banner = `<div class="alert alert-danger" style="margin-bottom:16px;font-size:14px">
@@ -1114,6 +1114,29 @@ function dashCharts(ids, emps, n, missing){
   return `<div class="dash-charts">${donut}${trend}</div><div class="dash-grid" style="margin-bottom:14px">${
     bars('أذونات الشهر', perms.map(([nm,v]) => [nm, v, PERM_LIMIT, v + ' من ' + PERM_LIMIT]), 'مفيش أذونات الشهر ده.')}${
     bars('أكتر غياب الشهر ده', abs.map(([nm,v]) => [nm, v, abs[0][1], v + ' يوم']), 'مفيش غياب الشهر ده.')}</div>`;
+}
+function setLive(k, v){ UI[k] = v; renderPage(); }
+function renderLive(){
+  const date = UI.liveDate || today(), bId = UI.liveBranch || '', devId = UI.liveDev || '';
+  const devs = DB.devices || [], dev = id => devs.find(d => d.id === id);
+  const devName = d => d ? (d.name || d.ip) : 'ملف مرفوع / غير معروف';
+  const where = p => dev(p.deviceId)?.branchId || p.branchId;
+  const list = DB.punches.filter(p => localKey(+p.timeMs) === date && (!bId || where(p) === bId) && (!devId || p.deviceId === devId)).sort((a,b) => b.timeMs - a.timeMs);
+  const opts = (all, arr, sel, label) => `<option value="">${all}</option>` + arr.map(x => `<option value="${x.id}" ${x.id === sel ? 'selected' : ''}>${esc(label(x))}</option>`).join('');
+  const chips = devs.filter(d => !bId || d.branchId === bId).map(d => {
+    const ok = d.ok !== false && d.lastSync && Date.now() - d.lastSync < 5 * 60000;
+    return `<span class="badge b-gray" style="margin:2px">${ok ? '🟢' : '🔴'} ${esc(devName(d))}</span>`; }).join('');
+  return `<div class="card">
+    <div class="card-title">🟢 البصمات المباشرة (${list.length} بصمة، ${new Set(list.map(p => p.empId)).size} موظف)</div>
+    <div class="form-row no-print">
+      <div class="field"><label>اليوم</label><input type="date" value="${date}" onchange="setLive('liveDate', this.value)"></div>
+      <div class="field"><label>فرع الجهاز</label><select onchange="setLive('liveBranch', this.value)">${opts('كل الفروع', DB.branches, bId, b => b.name)}</select></div>
+      <div class="field"><label>الجهاز</label><select onchange="setLive('liveDev', this.value)">${opts('كل الأجهزة', devs, devId, devName)}</select></div>
+    </div>
+    <div>${chips}</div>
+    <div class="table-wrap"><table><thead><tr><th>الساعة</th><th>الكود</th><th>الاسم</th><th>النوع</th><th>الجهاز</th><th>فرع الجهاز</th><th>فرع الموظف</th></tr></thead><tbody>
+    ${list.slice(0,300).map(p => `<tr><td><b>${new Date(+p.timeMs).toLocaleTimeString('ar-EG')}</b></td><td>${esc(p.code)}</td><td>${esc(p.name)}</td><td>${isInP(p) ? 'دخول' : isOutP(p) ? 'خروج' : '—'}</td><td>${esc(devName(dev(p.deviceId)))}</td><td>${esc(branchName(where(p)))}</td><td>${esc(branchName(p.branchId))}${where(p) !== p.branchId ? ' ⚠️' : ''}</td></tr>`).join('') || '<tr><td colspan="7">مفيش بصمات في اليوم ده</td></tr>'}
+    </tbody></table></div></div>`;
 }
 function setDashBranch(v){ UI.dashBranch = v; renderPage(); }
 function renderDashboard(){
@@ -5977,7 +6000,7 @@ const api = {
   setDailyBranch, setDailyDate, setDailyFilter, setStatus, saveCard, saveAll, copyFromYesterday, togglePermField, markAllPresent, changeLogin, setDevRange, pullDevice, showDevicePunches,
   empMonth, openDayEdit, saveDayEdit, openSchedImport, readSchedFile, applySchedImport, setSchedFrom, setSchedEmp, setSchedCell,
   setDailySearch, setEmpSearch, setUpSearch, setUpBranchFilter, autoFillFromPunches,
-  handleUpload, setDashBranch, genRank, exportRank, genPerms, exportPerms, printPerms, openPrint, runPrint, closePrint, generateReport, exportReport, viewBranchToday,
+  handleUpload, setDashBranch, setLive, genRank, exportRank, genPerms, exportPerms, printPerms, openPrint, runPrint, closePrint, generateReport, exportReport, viewBranchToday,
   transferEmp, confirmTransfer, deactivateEmp, confirmDeactivate, reactivateEmp,
   showEmpDetails, closeModal, openEmpHistory,
   generateEmployeeReport, exportEmployeeReport,
