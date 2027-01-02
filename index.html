@@ -1136,7 +1136,7 @@ function renderLive(){
     </div>
     <div>${chips}</div>
     <div class="table-wrap"><table><thead><tr><th>الساعة</th><th>الكود</th><th>الاسم</th><th>النوع</th><th>الجهاز</th><th>فرع الجهاز</th><th>فرع الموظف</th></tr></thead><tbody>
-    ${list.slice(0,300).map(p => `<tr><td><b>${new Date(+p.timeMs).toLocaleTimeString('ar-EG')}</b></td><td>${esc(p.code)}</td><td>${esc(p.name)}</td><td>${isInP(p) ? 'دخول' : isOutP(p) ? 'خروج' : '—'}</td><td>${esc(devName(dev(p.deviceId)))}</td><td>${esc(branchName(where(p)))}</td><td>${esc(branchName(p.branchId))}${where(p) !== p.branchId ? ' ⚠️' : ''}</td></tr>`).join('') || '<tr><td colspan="7">مفيش بصمات في اليوم ده</td></tr>'}
+    ${list.slice(0,300).map(p => `<tr><td><b>${new Date(+p.timeMs).toLocaleTimeString('ar-EG')}</b></td><td>${esc(p.code)}</td><td>${esc(p.name)}</td><td>${isInP(p) ? 'دخول' : isOutP(p) ? 'خروج' : '—'}${wrongPress(DB.punches.filter(q => q.empId === p.empId && q.dateKey === p.dateKey)).some(t => t.includes(isInP(p) ? 'بصم الدخول' : 'بصم الخروج')) && (isInP(p) || isOutP(p)) ? ' ⚠️ زرار غلط' : ''}</td><td>${esc(devName(dev(p.deviceId)))}</td><td>${esc(branchName(where(p)))}</td><td>${esc(branchName(p.branchId))}${where(p) !== p.branchId ? ' ⚠️' : ''}</td></tr>`).join('') || '<tr><td colspan="7">مفيش بصمات في اليوم ده</td></tr>'}
     </tbody></table></div></div>`;
 }
 function setDashBranch(v){ UI.dashBranch = v; renderPage(); }
@@ -4085,6 +4085,13 @@ function offWork(label, emp, dateKey, rec, punches, bId, sh){
 // ===== يوم الشغل بيتحدد من جدول الموظف =====
 const addMins = (hm, m) => { const t = (timeToMins(hm) + m + 2880) % 1440; return String(Math.floor(t/60)).padStart(2,'0') + ':' + String(t%60).padStart(2,'0'); };
 const permMinsOf = (rec, early) => rec?.permType === 'hour' && (early ? rec.permKind === 'early' : !['early','mid'].includes(rec.permKind)) ? Math.round(num(rec.permHours)*60) : 0;
+// دخول وخروج بالوقت، والزرار الغلط بيطلع تنبيه لو ما اتصلحش ببصمة تانية خلال 10 دقايق
+function wrongPress(list){
+  const raw = (p, re) => re.test(p.status || '');
+  return [['in', /out|خروج/i, /in$|دخول/i, '⚠️ بصم الدخول على زرار الخروج'], ['out', /in$|دخول/i, /out|خروج/i, '⚠️ بصم الخروج على زرار الدخول']]
+    .filter(([dir, bad, good]) => (list || []).some(p => p.dir === dir && raw(p, bad) && !list.some(q => raw(q, good) && Math.abs(q.timeMs - p.timeMs) <= 600000)))
+    .map(x => x[3]);
+}
 function assignWorkDays(){
   const recs = new Map(DB.daily.map(d => [d.empId + '|' + d.dateKey, d]));
   const emps = new Map(DB.employees.map(e => [e.id, e]));
@@ -4252,6 +4259,12 @@ function lockScheduleInputs(){
 }
 const isLocked = old => !!(old?.timeIn && old?.timeOut && Date.now() - (old.scheduleAt || 0) > (lockRule(old.branchId)?.mins ?? LOCK_MIN)*60000);
 function calcDay(emp, dateKey, dailyRec, punches, branchId){
+  const d = calcDayBase(emp, dateKey, dailyRec, punches, branchId);
+  const w = wrongPress(punches);
+  if(w.length) d.warn = [d.warn, ...w].filter(Boolean).join('<br>');
+  return d;
+}
+function calcDayBase(emp, dateKey, dailyRec, punches, branchId){
   if(isHoliday(dateKey)){
     const worked = offWork('عمل في إجازة', emp, dateKey, dailyRec, punches, branchId || emp.branchId);
     if(worked) return worked;
@@ -5371,6 +5384,7 @@ function compareDayFull(emp, dateKey, dailyRec, punches){
     return r;
   }
   const add = txt => { r.level = 'warn'; r.issues.push(txt); };
+  wrongPress(punches).forEach(add);
   if(!r.branchIn || !r.branchOut) add('الجدول ناقص');
   if(!r.punchIn) add('بصمة دخول ناقصة');
   else if(r.branchIn){
