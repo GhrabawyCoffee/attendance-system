@@ -4771,6 +4771,18 @@ h1{font-size:16px;margin:6px 0 2px;text-align:center}h2{font-size:13px;margin:12
 table{width:100%!important;min-width:0!important;border-collapse:collapse;font-size:10px}th,td{border:1px solid #bbb!important;padding:3px 5px!important;text-align:right;white-space:normal!important}th{background:#f3f4f6!important;color:#111!important}
 thead{display:table-header-group}tr{break-inside:avoid}.table-wrap{overflow:visible!important;max-height:none!important}
 .card{box-shadow:none!important;margin:0 0 8px!important;padding:8px!important}.pbreak{break-before:page}`;
+// يملا الورقة: يكبّر الخط طالما داخل في صفحة، وبعدين يفرد الصفوف على الطول الباقي
+window.fillPage = (box, height) => {
+  const tables = [...box.querySelectorAll('table')];
+  if(!tables.length || box.scrollHeight > height) return;
+  const size = px => tables.forEach(t => t.querySelectorAll('th,td').forEach(c => c.style.fontSize = px + 'px'));
+  for(let px = 10.5; px <= 15; px += .5){
+    size(px);
+    if(box.scrollHeight > height || tables.some(t => t.scrollWidth > box.clientWidth + 1)){ size(px - .5); break; }
+  }
+  const spare = (height - box.scrollHeight) / tables.length;
+  if(spare > 0) tables.forEach(t => t.style.height = (t.offsetHeight + spare) + 'px');
+};
 function printHTML(html){
   const f = document.createElement('iframe');
   f.style.cssText = 'position:fixed;left:-9999px;top:0;width:194mm;height:280mm;border:0';
@@ -4780,7 +4792,11 @@ function printHTML(html){
   [...document.styleSheets].forEach(sh => { try { [...sh.cssRules].forEach(r => { if(!(r.media && r.media.mediaText.includes('print'))) css += r.cssText; }); } catch(e){} });
   const d = f.contentDocument;
   d.open(); d.write(`<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8"><style>${css}</style><style>${PCSS}</style></head><body>${html}</body></html>`); d.close();
-  setTimeout(() => { f.contentWindow.onafterprint = () => f.remove(); f.contentWindow.focus(); f.contentWindow.print(); }, 500);
+  setTimeout(() => {
+    // كل جزء في ورقة لوحده أو جزء واحد: يملا الورقة
+    const blocks = [...d.body.children].filter(x => x.tagName === 'DIV');
+    if(blocks.length === 1 || blocks.slice(1).every(x => x.classList.contains('pbreak'))) blocks.forEach(x => { x.style.display = 'flow-root'; fillPage(x, 1030); });
+    f.contentWindow.onafterprint = () => f.remove(); f.contentWindow.focus(); f.contentWindow.print(); }, 500);
 }
 const printTop = (title, sub) => `<div class="pbrand">${$('printHeader').innerHTML}</div><h1>${title}</h1><div class="psub">${sub} — طُبع ${today()}</div>`;
 const pTable = (head, body) => `<table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
@@ -6157,6 +6173,7 @@ window.printComparison = function(empId){
       const fit = p.firstElementChild;
       const z = (p.clientHeight - 8) / fit.scrollHeight;
       if(z < 1) fit.style.zoom = z;   // نصغّر لحد ما يدخل في صفحة
+      else window.fillPage(fit, p.clientHeight - 12);
     });
     frame.contentWindow.onafterprint = () => frame.remove();
     frame.contentWindow.focus();
